@@ -103,6 +103,12 @@ def restore_site(site, dump, where, meta):
     if meta.get("scheduler_enabled", True):
         es.bench("--site", site, "enable-scheduler", locked=True)
     es.bench("--site", site, "migrate", locked=True)
+    # A suspended or stopped site of the backup stays so (sites.json)
+    if site == es.DEFAULT_SITE or site in es.load_sites():
+        opts = es.site_options(site)
+        if opts["state"] != "active":
+            es.log(f"Site {site} is {opts['state']}: setting its flags again")
+            es.apply_site_flags(site, opts)
 
 
 def main():

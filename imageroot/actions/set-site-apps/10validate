@@ -28,6 +28,9 @@ def fail(field, error, value):
 
 if name != es.DEFAULT_SITE and name not in es.load_sites():
     fail("name", "site_not_found", name)
+# A suspended or stopped site keeps its flags until it is active again
+if es.site_options(name)["state"] != "active":
+    fail("name", "site_not_active", name)
 unknown = [a for a in request["apps"] if a not in es.image_apps()]
 if unknown:
     fail("apps", "app_not_in_image", ",".join(unknown))

@@ -5,7 +5,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 
-# Write nginx-sites.conf (Host header -> site) from sites.json. Runs in the
+# Write nginx-sites.conf (Host header -> site) and nginx-hosts.conf (sites
+# that are not active, phpMyAdmin) from sites.json. Runs in the
 # state/ directory before the frontend container starts.
 
 import os

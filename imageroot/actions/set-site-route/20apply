@@ -5,6 +5,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 
+#
+# Route options of a site: HTTPS redirection, Let's Encrypt and the IP
+# allowlist, enforced by Traefik (ipAllowList middleware: 403 for other
+# clients). The default site keeps http2https and lets_encrypt in the
+# environment, as configure-module sets them. A stopped site keeps its
+# options; its route comes back when it starts.
+#
+
 import json
 import os
 import sys
@@ -16,13 +24,24 @@ import erpnext_sites as es  # noqa: E402
 
 request = json.load(sys.stdin)
 name = request["name"]
+http2https, lets_encrypt = request["http2https"], request["lets_encrypt"]
+opts = es.site_options(name)
+allowlist = es.normalize_allowlist(request["ip_allowlist"]) if "ip_allowlist" in request else opts["ip_allowlist"]
 try:
-    es.set_site_route(name, request["http2https"], request["lets_encrypt"])
-    sites = es.load_sites()
-    sites[name] = {"http2https": request["http2https"], "lets_encrypt": request["lets_encrypt"]}
-    es.save_sites(sites)
-    scheme = "https://" if request["http2https"] else "http://"
-    es.bench("--site", name, "set-config", "host_name", scheme + name, check=False, locked=True)
+    if name == es.DEFAULT_SITE:
+        agent.set_env("TRAEFIK_HTTP2HTTPS", http2https)
+        agent.set_env("TRAEFIK_LETS_ENCRYPT", lets_encrypt)
+        os.environ["TRAEFIK_HTTP2HTTPS"] = str(http2https)
+        os.environ["TRAEFIK_LETS_ENCRYPT"] = str(lets_encrypt)
+        es.update_site_options(name, ip_allowlist=allowlist)
+    else:
+        es.update_site_options(name, http2https=http2https, lets_encrypt=lets_encrypt, ip_allowlist=allowlist)
+    es.apply_site_route(name)
+    if name != es.DEFAULT_SITE:
+        scheme = "https://" if http2https else "http://"
+        es.bench("--site", name, "set-config", "host_name", scheme + name, check=False, locked=True)
 except es.SiteError as ex:
     print(agent.SD_ERR + f"set-site-route {name} failed: {ex}", file=sys.stderr)
     sys.exit(1)
+json.dump({"name": name, "http2https": http2https, "lets_encrypt": lets_encrypt, "ip_allowlist": allowlist},
+          fp=sys.stdout)

@@ -26,5 +26,8 @@ agent.set_weight(os.path.basename(__file__), 0)  # Validation step, no task prog
 name = json.load(sys.stdin)["name"]
 if name != es.DEFAULT_SITE and name not in es.load_sites():
     fail("name", "site_not_found", name)
+# A suspended or stopped site keeps its flags until it is active again
+if es.site_options(name)["state"] != "active":
+    fail("name", "site_not_active", name)
 if not es.is_running("backend") or name not in es.list_sites():
     fail("name", "site_not_running", name)

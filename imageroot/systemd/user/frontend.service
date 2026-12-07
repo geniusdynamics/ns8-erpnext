@@ -11,7 +11,10 @@ EnvironmentFile=%S/state/environment
 Restart=always
 TimeoutStopSec=70
 ExecStartPre=/bin/rm -f %t/frontend.pid %t/frontend.ctr-id
-# Host header -> site map, from sites.json (see bin/erpnext_sites.py)
+# Host header -> site map, from sites.json, and the server blocks of the
+# suspended and stopped sites and of phpMyAdmin (see bin/erpnext_sites.py).
+# nginx-hosts.conf sorts after frappe.conf: the frappe server stays the
+# default server of the port.
 ExecStartPre=runagent write-nginx-sites
 ExecStart=/usr/bin/podman run --conmon-pidfile %t/frontend.pid \
     --cidfile %t/frontend.ctr-id --cgroups=no-conmon \
@@ -19,6 +22,7 @@ ExecStart=/usr/bin/podman run --conmon-pidfile %t/frontend.pid \
     -v sites:/home/frappe/frappe-bench/sites \
     -v logs:/home/frappe/frappe-bench/logs \
     -v %S/state/nginx-sites.conf:/etc/nginx/conf.d/00-ns8-sites.conf:Z \
+    -v %S/state/nginx-hosts.conf:/etc/nginx/conf.d/zz-ns8-hosts.conf:Z \
     -e BACKEND=backend:8000 \
     -e FRAPPE_SITE_NAME_HEADER=$$erp_site \
     -e SOCKETIO=websocket:9000 \

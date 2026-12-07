@@ -8,7 +8,11 @@
 #
 # Multi-site support: the frontend nginx now picks the site from the Host
 # header through nginx-sites.conf. Without added sites the map sends every
-# name to the default site "frontend", as before. Safe to run again.
+# name to the default site "frontend", as before. nginx-hosts.conf holds the
+# server blocks of the suspended and stopped sites and of phpMyAdmin: the
+# frontend mounts it, so it must exist before 20restart. Sites without a
+# state are active, without an allowlist open: existing installs keep their
+# behaviour. Safe to run again.
 #
 
 import os

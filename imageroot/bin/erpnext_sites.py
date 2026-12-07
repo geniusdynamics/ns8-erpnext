@@ -192,51 +192,211 @@ NGINX_MAP_FILE = "nginx-sites.conf"
 HOST_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 
 
-def load_sites():
-    """Added sites: {name: {"http2https": bool, "lets_encrypt": bool}}"""
+def _read_sites_file():
     try:
         with open(SITES_FILE) as f:
             data = json.load(f)
     except FileNotFoundError:
         return {}
-    sites = data.get("sites") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def load_sites():
+    """Added sites: {name: {"http2https": bool, "lets_encrypt": bool,
+    "ip_allowlist": [...], "state": ..., "prior": {...}}}"""
+    sites = _read_sites_file().get("sites")
     if not isinstance(sites, dict):
         return {}
     return {name: opts for name, opts in sites.items() if HOST_RE.match(name) and isinstance(opts, dict)}
 
 
-def save_sites(sites):
+def load_default_options():
+    """State, prior flags and IP allowlist of the default site. Its route
+    options (host, http2https, lets_encrypt) are in the environment."""
+    opts = _read_sites_file().get("default")
+    return dict(opts) if isinstance(opts, dict) else {}
+
+
+def save_sites(sites, default=None):
+    """Write sites.json; the options of the default site stay unless given"""
+    data = _read_sites_file()
+    data["sites"] = sites
+    if default is not None:
+        data["default"] = default
     tmp = SITES_FILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"sites": sites}, f, indent=1, sort_keys=True)
+        json.dump(data, f, indent=1, sort_keys=True)
     os.replace(tmp, SITES_FILE)
 
 
-def write_nginx_map(sites=None):
-    """Map the Host header to the site name; any other name is the default
-    site, as before multi-site support. Written in place: the frontend
-    container bind-mounts the file."""
-    if sites is None:
+#
+# State of a site (sites.json, saved by the backup and copied by a clone):
+#
+# - active: the site is published as usual.
+# - suspended: the site stays configured, its Traefik route stays (with its
+#   certificate), but the frontend nginx answers every request for its host
+#   with a 503 "suspended" page. maintenance_mode and pause_scheduler are
+#   set, so the scheduler enqueues no job for it. Data is untouched.
+# - stopped: as suspended, plus the Traefik route is removed (Traefik
+#   answers 404 for the host, no certificate renewal) and the scheduler is
+#   disabled (System Settings). The bench processes are shared by every
+#   site: the backend, the workers and the scheduler keep running for the
+#   other sites. A stopped site gets no new job (no request reaches it, its
+#   scheduler is off); jobs already queued for it still run.
+#
+# "prior" keeps maintenance_mode, pause_scheduler and enable_scheduler as
+# they were while the site was active: going back to active restores them.
+#
+
+STATES = ("active", "suspended", "stopped")
+
+
+def env_bool(name, default):
+    return os.environ.get(name, default).lower() == "true"
+
+
+def site_options(name):
+    """Every option of a site, defaults filled in"""
+    if name == DEFAULT_SITE:
+        opts = load_default_options()
+        opts["host"] = os.environ.get("TRAEFIK_HOST", "")
+        opts["http2https"] = env_bool("TRAEFIK_HTTP2HTTPS", "True")
+        opts["lets_encrypt"] = env_bool("TRAEFIK_LETS_ENCRYPT", "False")
+    else:
+        opts = dict(load_sites().get(name, {}))
+        opts["host"] = name
+        opts["http2https"] = bool(opts.get("http2https", True))
+        opts["lets_encrypt"] = bool(opts.get("lets_encrypt", False))
+    allow = opts.get("ip_allowlist")
+    opts["ip_allowlist"] = [str(a) for a in allow] if isinstance(allow, list) else []
+    if opts.get("state") not in STATES:
+        opts["state"] = "active"
+    if not isinstance(opts.get("prior"), dict):
+        opts["prior"] = {}
+    return opts
+
+
+def update_site_options(name, **changes):
+    """Store state, prior and ip_allowlist of a site (route options of the
+    added sites too)"""
+    if name == DEFAULT_SITE:
+        opts = load_default_options()
+        opts.update({k: v for k, v in changes.items() if k in ("state", "prior", "ip_allowlist")})
+        save_sites(load_sites(), default=opts)
+    else:
         sites = load_sites()
-    lines = [
-        "# Generated from sites.json by the erpnext module: do not edit",
-        "map_hash_bucket_size 256;",
-        "map $host $erp_site {",
-        f"    default {DEFAULT_SITE};",
+        sites.setdefault(name, {}).update(changes)
+        save_sites(sites)
+
+
+def normalize_allowlist(values):
+    """Validate a list of IP addresses or CIDR networks; return them in
+    CIDR form, without duplicates. Raise ValueError(value) on a bad entry."""
+    import ipaddress
+
+    if not isinstance(values, list) or len(values) > 64:
+        raise ValueError(str(values)[:64])
+    out = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(str(value))
+        try:
+            net = str(ipaddress.ip_network(value.strip(), strict=False))
+        except ValueError:
+            raise ValueError(value)
+        if net not in out:
+            out.append(net)
+    return out
+
+
+# The frontend nginx answers these requests itself, in server blocks of
+# nginx-hosts.conf. That file is loaded after the frappe server of the image
+# (conf.d/frappe.conf), so the frappe server stays the default one; a block
+# wins only for the exact host names it lists.
+NGINX_HOSTS_FILE = "nginx-hosts.conf"
+# The default site is not active: names no site claims go to a site that
+# does not exist (Frappe answers 404) instead of the default site
+UNAVAILABLE_SITE = "ns8-unavailable"
+
+UNAVAILABLE_PAGE = (
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title>"
+    "<style>body{{font-family:sans-serif;margin:4em auto;max-width:36em;color:#333}}</style></head>"
+    "<body><h1>{title}</h1><p>{text}</p></body></html>"
+)
+PAGES = {
+    "suspended": ("Site suspended", "This site is suspended. Contact the administrator of the server."),
+    "stopped": ("Site stopped", "This site is stopped. Contact the administrator of the server."),
+}
+
+
+def _unavailable_block(hosts, state):
+    title, text = PAGES[state]
+    page = UNAVAILABLE_PAGE.format(title=title, text=text)
+    return [
+        "server {",
+        "    listen 8080;",
+        "    server_name " + " ".join(sorted(hosts)) + ";",
+        "    location / {",
+        "        default_type text/html;",
+        "        add_header Retry-After 3600 always;",
+        "        add_header Cache-Control no-store always;",
+        "        add_header X-NS8-Site-State " + state + " always;",
+        "        return 503 '" + page + "';",
+        "    }",
+        "}",
     ]
-    lines += [f"    {name} {name};" for name in sorted(sites)]
-    lines.append("}")
-    content = "\n".join(lines) + "\n"
+
+
+def _write_if_changed(path, content):
+    """Written in place: the frontend container bind-mounts the file"""
     try:
-        with open(NGINX_MAP_FILE) as f:
+        with open(path) as f:
             if f.read() == content:
                 return False
     except FileNotFoundError:
         pass
-    with open(NGINX_MAP_FILE, "w") as f:
+    with open(path, "w") as f:
         f.write(content)
-    os.chmod(NGINX_MAP_FILE, 0o644)  # read by nginx in the container
+    os.chmod(path, 0o644)  # read by nginx in the container
     return True
+
+
+def write_nginx_map(sites=None):
+    """Write nginx-sites.conf (Host header -> site; any other name is the
+    default site, as before multi-site support) and nginx-hosts.conf (the
+    sites that are not active, phpMyAdmin). Return True if one changed."""
+    if sites is None:
+        sites = load_sites()
+    default_active = site_options(DEFAULT_SITE)["state"] == "active"
+    lines = [
+        "# Generated from sites.json by the erpnext module: do not edit",
+        "map_hash_bucket_size 256;",
+        "map $host $erp_site {",
+        f"    default {DEFAULT_SITE if default_active else UNAVAILABLE_SITE};",
+    ]
+    lines += [f"    {name} {name};" for name in sorted(sites)]
+    lines.append("}")
+    changed = _write_if_changed(NGINX_MAP_FILE, "\n".join(lines) + "\n")
+
+    by_state = {"suspended": set(), "stopped": set()}
+    for name in [DEFAULT_SITE] + sorted(sites):
+        opts = site_options(name)
+        if opts["state"] in by_state and opts["host"]:
+            by_state[opts["state"]].add(opts["host"].lower())
+    hosts = [
+        "# Generated by the erpnext module: do not edit",
+        "# Room for long host names in the server blocks below",
+        "server_names_hash_bucket_size 256;",
+    ]
+    for state in ("suspended", "stopped"):
+        if by_state[state]:
+            hosts += _unavailable_block(by_state[state], state)
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import erpnext_pma
+
+    hosts += erpnext_pma.nginx_block()
+    changed = _write_if_changed(NGINX_HOSTS_FILE, "\n".join(hosts) + "\n") or changed
+    return changed
 
 
 def route_instance(name):
@@ -247,26 +407,33 @@ def route_instance(name):
     return f"{os.environ['MODULE_ID']}-{name}"
 
 
-def set_site_route(name, http2https, lets_encrypt):
+def set_site_route(name, http2https, lets_encrypt, ip_allowlist=None, host=None):
     import agent
     import agent.tasks
 
     traefik = agent.resolve_agent_id("traefik@node")
     if traefik is None:
         raise SiteError("cannot find the Traefik instance of the node")
+    if ip_allowlist is None:
+        ip_allowlist = site_options(name)["ip_allowlist"]
+    if host is None:
+        host = os.environ.get("TRAEFIK_HOST", "") if name == DEFAULT_SITE else name
     # No lets_encrypt_check: the certificate request runs in the background,
     # and a name whose DNS is not ready only leaves that site without a valid
-    # certificate. The other sites keep theirs.
+    # certificate. The other sites keep theirs. set-route merges the request
+    # into the existing route: ip_allowlist is always given, so an empty
+    # list removes the middleware.
     response = agent.tasks.run(
         agent_id=traefik,
         action="set-route",
         data={
             "instance": route_instance(name),
             "url": "http://127.0.0.1:" + os.environ["TCP_PORT"],
-            "host": name,
+            "host": host,
             "http2https": http2https,
             "lets_encrypt": lets_encrypt,
             "lets_encrypt_cleanup": True,
+            "ip_allowlist": list(ip_allowlist),
         },
     )
     if response["exit_code"] != 0:
@@ -274,6 +441,7 @@ def set_site_route(name, http2https, lets_encrypt):
 
 
 def delete_site_route(name):
+    """Remove the route; the certificate stays in Traefik for a later start"""
     import agent
     import agent.tasks
 
@@ -281,6 +449,19 @@ def delete_site_route(name):
     if traefik is None:
         return
     agent.tasks.run(agent_id=traefik, action="delete-route", data={"instance": route_instance(name)})
+
+
+def apply_site_route(name, lets_encrypt=None):
+    """Set the route of a site from its options, or remove it if the site
+    is stopped. lets_encrypt overrides the saved option (restore, clone)."""
+    opts = site_options(name)
+    if not opts["host"]:
+        return
+    if opts["state"] == "stopped":
+        delete_site_route(name)
+        return
+    le = opts["lets_encrypt"] if lets_encrypt is None else lets_encrypt
+    set_site_route(name, opts["http2https"], le, opts["ip_allowlist"], host=opts["host"])
 
 
 def installed_apps(site):
@@ -315,9 +496,15 @@ def image_apps():
 
 
 def restart_frontend():
-    """Apply nginx-sites.conf"""
+    """Apply nginx-sites.conf and nginx-hosts.conf: reload nginx, or
+    restart the frontend if the reload fails"""
     import agent
 
+    if is_running("frontend"):
+        proc = podman("exec", "frontend", "nginx", "-s", "reload", check=False)
+        if proc.returncode == 0:
+            return
+        log(agent.SD_WARNING + "nginx reload failed, restarting the frontend: " + (proc.stderr or "").strip())
     agent.run_helper("systemctl", "--user", "try-restart", "frontend.service").check_returncode()
 
 
@@ -360,23 +547,21 @@ def site_answers(host, timeout=5):
 
 
 def describe_sites(check_certificates=False):
-    """Every site with its route options and installed apps (no secrets)"""
+    """Every site with its route options, state and installed apps (no
+    secrets)"""
     running = is_running("backend") and is_running("mariadb-app")
     existing = list_sites() if running else []
-    rows = [{
-        "name": DEFAULT_SITE,
-        "host": os.environ.get("TRAEFIK_HOST", ""),
-        "default": True,
-        "http2https": os.environ.get("TRAEFIK_HTTP2HTTPS", "True").lower() == "true",
-        "lets_encrypt": os.environ.get("TRAEFIK_LETS_ENCRYPT", "False").lower() == "true",
-    }]
-    for name, opts in sorted(load_sites().items()):
+    rows = []
+    for name in [DEFAULT_SITE] + sorted(load_sites()):
+        opts = site_options(name)
         rows.append({
             "name": name,
-            "host": name,
-            "default": False,
-            "http2https": bool(opts.get("http2https", True)),
-            "lets_encrypt": bool(opts.get("lets_encrypt", False)),
+            "host": opts["host"],
+            "default": name == DEFAULT_SITE,
+            "http2https": opts["http2https"],
+            "lets_encrypt": opts["lets_encrypt"],
+            "ip_allowlist": opts["ip_allowlist"],
+            "state": opts["state"],
         })
     for row in rows:
         row["exists"] = row["name"] in existing
@@ -387,6 +572,92 @@ def describe_sites(check_certificates=False):
             row["certificate"] = certificate_state(row["host"])
             row["online"] = row["exists"] and site_answers(row["host"])
     return rows
+
+
+def scheduler_enabled(site):
+    """enable_scheduler of System Settings; None if the database does not
+    answer"""
+    try:
+        db_name = site_config(site).get("db_name")
+    except (SiteError, ValueError):
+        return None
+    if not db_name:
+        return None
+    out = mariadb("SELECT value FROM tabSingles WHERE doctype='System Settings' AND field='enable_scheduler'",
+                  db_name, check=False)
+    if out is None:
+        return None
+    return out.strip() == "1"
+
+
+def apply_site_flags(name, opts=None):
+    """Set maintenance_mode, pause_scheduler and enable_scheduler of a site
+    as its state wants them. Safe to run again."""
+    if opts is None:
+        opts = site_options(name)
+    state, prior = opts["state"], opts["prior"]
+    if state == "active":
+        if not prior:
+            return  # nothing to put back
+        maintenance = bool(prior.get("maintenance", False))
+        paused = bool(prior.get("scheduler_paused", False))
+        enabled = prior.get("scheduler_enabled")
+    elif state == "suspended":
+        maintenance, paused, enabled = True, True, prior.get("scheduler_enabled")
+    else:
+        maintenance, paused, enabled = True, True, False
+    current = scheduler_enabled(name)
+    # Maintenance mode goes on first and off last: nothing runs in between
+    if maintenance:
+        bench("--site", name, "set-maintenance-mode", "on", locked=True)
+    bench("--site", name, "set-config", "--parse", "pause_scheduler", "1" if paused else "0", locked=True)
+    if enabled is True and current is False:
+        bench("--site", name, "enable-scheduler", locked=True)
+    elif enabled is False and current is not False:
+        bench("--site", name, "disable-scheduler", locked=True)
+    if not maintenance:
+        bench("--site", name, "set-maintenance-mode", "off", locked=True)
+
+
+def set_site_state(name, state, progress=None):
+    """Move a site to state (active, suspended or stopped). Every step is
+    applied again even if the site is already in that state, so a failed
+    change can be retried."""
+    opts = site_options(name)
+    if opts["state"] == "active" and state != "active":
+        # Remember the flags of the active site, to put them back later
+        flags = maintenance_state(name)
+        opts["prior"] = {
+            "maintenance": flags["maintenance"],
+            "scheduler_paused": flags["scheduler_paused"],
+            "scheduler_enabled": scheduler_enabled(name),
+        }
+    elif opts["state"] == "suspended" and state == "stopped" and "scheduler_enabled" not in opts["prior"]:
+        opts["prior"]["scheduler_enabled"] = scheduler_enabled(name)
+    opts["state"] = state
+    if state != "active":
+        # Block the traffic first, then pause the site
+        update_site_options(name, state=state, prior=opts["prior"])
+        write_nginx_map()
+        restart_frontend()
+        if progress:
+            progress(30)
+        apply_site_flags(name, opts)
+        if progress:
+            progress(70)
+        apply_site_route(name)
+    else:
+        # Publish the route and put the flags back, then let the traffic in
+        apply_site_flags(name, opts)
+        if progress:
+            progress(40)
+        update_site_options(name, state=state, prior=opts["prior"])
+        apply_site_route(name)
+        if progress:
+            progress(70)
+        write_nginx_map()
+        restart_frontend()
+        update_site_options(name, prior={})
 
 
 def maintenance_state(site):
@@ -440,6 +711,7 @@ def site_status(site):
         if line.startswith("NS8-STATUS "):
             status = json.loads(line[len("NS8-STATUS "):])
             status.update(maintenance_state(site))
+            status["state"] = site_options(site)["state"]
             return status
     raise SiteError(f"no status for site {site}")
 
