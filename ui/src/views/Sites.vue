@@ -89,16 +89,34 @@
                     :label="$t('sites.missing')"
                   />
                   <NsTag
-                    v-else-if="site.online === false"
+                    v-else-if="site.online === false && site.state === 'active'"
                     kind="red"
                     size="sm"
                     :label="$t('sites.not_answering')"
                   />
                   <NsTag
-                    v-if="site.maintenance"
+                    v-if="site.state === 'suspended'"
+                    kind="warm-gray"
+                    size="sm"
+                    :label="$t('sites.state_suspended')"
+                  />
+                  <NsTag
+                    v-else-if="site.state === 'stopped'"
+                    kind="red"
+                    size="sm"
+                    :label="$t('sites.state_stopped')"
+                  />
+                  <NsTag
+                    v-else-if="site.maintenance"
                     kind="magenta"
                     size="sm"
                     :label="$t('sites.maintenance')"
+                  />
+                  <NsTag
+                    v-if="site.ip_allowlist && site.ip_allowlist.length"
+                    kind="teal"
+                    size="sm"
+                    :label="$t('sites.ip_restricted')"
                   />
                 </cv-structured-list-data>
                 <cv-structured-list-data>
@@ -139,7 +157,9 @@
                     kind="ghost"
                     size="small"
                     :icon="Tools20"
-                    :disabled="!site.exists || running"
+                    :disabled="
+                      !site.exists || running || site.state !== 'active'
+                    "
                     @click="setMaintenance(site, !site.maintenance)"
                   >
                     {{
@@ -147,6 +167,40 @@
                         ? $t("sites.maintenance_off")
                         : $t("sites.maintenance_on")
                     }}
+                  </NsButton>
+                  <NsButton
+                    v-if="site.state === 'active'"
+                    kind="ghost"
+                    size="small"
+                    :icon="Pause20"
+                    :disabled="!site.exists || running"
+                    @click="askSiteState(site, 'suspended')"
+                  >
+                    {{ $t("sites.suspend") }}
+                  </NsButton>
+                  <NsButton
+                    v-else
+                    kind="ghost"
+                    size="small"
+                    :icon="Play20"
+                    :disabled="!site.exists || running"
+                    @click="askSiteState(site, 'active')"
+                  >
+                    {{
+                      site.state === "stopped"
+                        ? $t("sites.start")
+                        : $t("sites.resume")
+                    }}
+                  </NsButton>
+                  <NsButton
+                    v-if="site.state !== 'stopped'"
+                    kind="danger--ghost"
+                    size="small"
+                    :icon="Power20"
+                    :disabled="!site.exists || running"
+                    @click="askSiteState(site, 'stopped')"
+                  >
+                    {{ $t("sites.stop") }}
                   </NsButton>
                   <NsButton
                     v-if="!site.default"
@@ -172,6 +226,127 @@
         </cv-tile>
       </cv-column>
     </cv-row>
+
+    <!-- Repair -->
+    <cv-row>
+      <cv-column>
+        <h4 class="mg-bottom-md archived-title">{{ $t("repair.title") }}</h4>
+        <p class="mg-bottom-md">{{ $t("repair.description") }}</p>
+        <cv-tile light>
+          <ul class="repair-list mg-bottom-md">
+            <li>
+              <strong>{{ $t("repair.frontend") }}:</strong>
+              {{ $t("repair.frontend_description") }}
+            </li>
+            <li>
+              <strong>{{ $t("repair.backend") }}:</strong>
+              {{ $t("repair.backend_description") }}
+            </li>
+            <li>
+              <strong>{{ $t("repair.all") }}:</strong>
+              {{ $t("repair.all_description") }}
+            </li>
+          </ul>
+          <cv-select
+            v-model="repair.name"
+            :label="$t('repair.site')"
+            class="mg-bottom-md"
+            :disabled="!!running"
+          >
+            <cv-select-option value="">{{
+              $t("repair.all_sites")
+            }}</cv-select-option>
+            <cv-select-option
+              v-for="site in sites"
+              :key="site.name"
+              :value="site.name"
+              >{{ site.host || site.name }}</cv-select-option
+            >
+          </cv-select>
+          <NsCheckbox
+            v-model="repair.migrate"
+            value="repair_migrate"
+            :label="$t('repair.migrate')"
+            :disabled="!!running"
+          />
+          <NsCheckbox
+            v-model="repair.rebuild_image"
+            value="repair_rebuild_image"
+            :label="$t('repair.rebuild_image')"
+            :disabled="!!running"
+          />
+          <NsInlineNotification
+            kind="warning"
+            :title="$t('repair.warning_title')"
+            :description="$t('repair.warning')"
+            :showCloseButton="false"
+          />
+          <NsButton
+            kind="secondary"
+            :icon="Restart20"
+            class="repair-button"
+            :disabled="!!running || repair.rebuild_image"
+            @click="askRebuild('frontend')"
+          >
+            {{ $t("repair.rebuild_frontend") }}
+          </NsButton>
+          <NsButton
+            kind="secondary"
+            :icon="Restart20"
+            class="repair-button"
+            :disabled="!!running || repair.rebuild_image"
+            @click="askRebuild('backend')"
+          >
+            {{ $t("repair.rebuild_backend") }}
+          </NsButton>
+          <NsButton
+            kind="danger"
+            :icon="Tools20"
+            class="repair-button"
+            :disabled="!!running"
+            @click="askRebuild('all')"
+          >
+            {{ $t("repair.rebuild_all") }}
+          </NsButton>
+          <div v-if="running === 'rebuild'" class="repair-progress">
+            <NsProgressBar
+              :value="rebuildProgress"
+              :indeterminate="!rebuildProgress"
+            />
+          </div>
+          <NsInlineNotification
+            v-if="rebuildResult"
+            :kind="rebuildResultFailed.length ? 'warning' : 'success'"
+            :title="$t('repair.completed')"
+            :description="rebuildResultDescription"
+            :showCloseButton="false"
+          />
+        </cv-tile>
+      </cv-column>
+    </cv-row>
+
+    <!-- Confirmation of a state change or a rebuild -->
+    <NsModal
+      size="default"
+      :visible="confirm.shown"
+      :kind="confirm.danger ? 'danger' : ''"
+      @modal-hidden="confirm.shown = false"
+      @primary-click="confirmed"
+    >
+      <template slot="title">{{ confirm.title }}</template>
+      <template slot="content">
+        <p class="mg-bottom-md">{{ confirm.description }}</p>
+        <NsInlineNotification
+          v-if="confirm.warning"
+          kind="warning"
+          :title="$t('common.please_read_carefully')"
+          :description="confirm.warning"
+          :showCloseButton="false"
+        />
+      </template>
+      <template slot="secondary-button">{{ $t("common.cancel") }}</template>
+      <template slot="primary-button">{{ confirm.button }}</template>
+    </NsModal>
 
     <!-- Add site -->
     <NsModal
@@ -228,6 +403,15 @@
           <p class="mg-bottom-md helper">
             {{ $t("sites.lets_encrypt_helper") }}
           </p>
+          <cv-text-area
+            v-model="newSite.ip_allowlist_text"
+            :label="$t('sites.ip_allowlist')"
+            :helper-text="$t('sites.ip_allowlist_helper')"
+            :invalid-message="$t(error.ip_allowlist)"
+            placeholder="192.168.1.0/24"
+            class="mg-bottom-md"
+            ref="ip_allowlist"
+          />
           <h6 class="mg-bottom-md">{{ $t("sites.apps_to_install") }}</h6>
           <NsCheckbox
             v-for="app in availableApps"
@@ -280,6 +464,14 @@
         <p v-else class="mg-bottom-md helper">
           {{ $t("sites.default_site_route_helper") }}
         </p>
+        <cv-text-area
+          v-model="editSite.ip_allowlist_text"
+          :label="$t('sites.ip_allowlist')"
+          :helper-text="$t('sites.ip_allowlist_helper')"
+          :invalid-message="$t(error.edit_ip_allowlist)"
+          placeholder="192.168.1.0/24"
+          class="mg-bottom-md"
+        />
         <h6 class="mg-bottom-md">{{ $t("sites.installed_apps") }}</h6>
         <NsCheckbox
           v-for="app in editableApps"
@@ -479,6 +671,8 @@
 <script>
 import to from "await-to-js";
 import Activity20 from "@carbon/icons-vue/es/activity/20";
+import Pause20 from "@carbon/icons-vue/es/pause/20";
+import Play20 from "@carbon/icons-vue/es/play/20";
 import { mapState } from "vuex";
 import {
   QueryParamService,
@@ -503,6 +697,8 @@ export default {
   data() {
     return {
       Activity20,
+      Pause20,
+      Play20,
       q: { page: "sites" },
       urlCheckInterval: null,
       sites: [],
@@ -521,6 +717,18 @@ export default {
       isStatusShown: false,
       statusSite: "",
       siteStatus: null,
+      repair: { name: "", migrate: false, rebuild_image: false },
+      rebuildProgress: 0,
+      rebuildResult: null,
+      confirm: {
+        shown: false,
+        title: "",
+        description: "",
+        warning: "",
+        button: "",
+        danger: false,
+        action: null,
+      },
       loading: {
         listSites: false,
         addSite: false,
@@ -534,6 +742,8 @@ export default {
         host: "",
         admin_password: "",
         apps: "",
+        ip_allowlist: "",
+        edit_ip_allowlist: "",
       },
     };
   },
@@ -549,6 +759,21 @@ export default {
         if (!apps.includes(app)) apps.push(app);
       }
       return apps;
+    },
+    rebuildResultFailed() {
+      if (!this.rebuildResult) return [];
+      return this.rebuildResult.sites
+        .filter((s) => s.online === false)
+        .map((s) => s.name);
+    },
+    rebuildResultDescription() {
+      if (!this.rebuildResult) return "";
+      if (this.rebuildResultFailed.length) {
+        return this.$t("repair.sites_not_answering", {
+          sites: this.rebuildResultFailed.join(", "),
+        });
+      }
+      return this.$t("repair.sites_answering");
     },
     appsToUninstall() {
       return this.editSite.installed.filter(
@@ -578,7 +803,19 @@ export default {
         http2https: true,
         lets_encrypt: false,
         apps: [],
+        ip_allowlist_text: "",
       };
+    },
+    parseAllowlist(text) {
+      // One address or CIDR network per line, or separated by commas
+      return (text || "")
+        .split(/[\s,]+/)
+        .map((a) => a.trim())
+        .filter((a) => a);
+    },
+    allowlistLooksValid(list) {
+      const re = /^[0-9a-fA-F:.]+(\/[0-9]{1,3})?$/;
+      return list.every((a) => re.test(a));
     },
     siteUrl(site) {
       return (site.http2https ? "https://" : "http://") + site.host;
@@ -662,6 +899,14 @@ export default {
         this.focusElement("host");
         ok = false;
       }
+      if (
+        !this.allowlistLooksValid(
+          this.parseAllowlist(this.newSite.ip_allowlist_text)
+        )
+      ) {
+        this.error.ip_allowlist = "sites.ip_allowlist_not_valid";
+        ok = false;
+      }
       if (this.newSite.admin_password.length < 8) {
         this.error.admin_password = "sites.password_too_short";
         if (ok) this.focusElement("admin_password");
@@ -671,7 +916,14 @@ export default {
     },
     addSite() {
       if (!this.validateNewSite()) return;
-      const site = { ...this.newSite, host: this.newSite.host.toLowerCase() };
+      const site = {
+        host: this.newSite.host.toLowerCase(),
+        admin_password: this.newSite.admin_password,
+        http2https: this.newSite.http2https,
+        lets_encrypt: this.newSite.lets_encrypt,
+        apps: this.newSite.apps,
+        ip_allowlist: this.parseAllowlist(this.newSite.ip_allowlist_text),
+      };
       this.isAddSiteShown = false;
       this.running = "add";
       this.error.siteTask = "";
@@ -697,18 +949,30 @@ export default {
         ...site,
         apps: [...site.apps],
         installed: [...site.apps],
+        ip_allowlist_text: (site.ip_allowlist || []).join("\n"),
         original: site,
       };
+      this.error.edit_ip_allowlist = "";
       this.isEditSiteShown = true;
     },
     saveSite() {
       const site = this.editSite;
+      const allowlist = this.parseAllowlist(site.ip_allowlist_text);
+      if (!this.allowlistLooksValid(allowlist)) {
+        this.error.edit_ip_allowlist = "sites.ip_allowlist_not_valid";
+        return;
+      }
       this.isEditSiteShown = false;
       this.error.siteTask = "";
+      const original = site.original.ip_allowlist || [];
+      const allowlistChanged =
+        allowlist.length !== original.length ||
+        allowlist.some((a, i) => a !== original[i]);
       const routeChanged =
-        !site.default &&
-        (site.http2https !== site.original.http2https ||
-          site.lets_encrypt !== site.original.lets_encrypt);
+        allowlistChanged ||
+        (!site.default &&
+          (site.http2https !== site.original.http2https ||
+            site.lets_encrypt !== site.original.lets_encrypt));
       const appsChanged =
         site.apps.length !== site.installed.length ||
         site.apps.some((a) => !site.installed.includes(a));
@@ -741,9 +1005,14 @@ export default {
             name: site.name,
             http2https: site.http2https,
             lets_encrypt: site.lets_encrypt,
+            ip_allowlist: allowlist,
           },
           this.$t("sites.setting_route", { site: site.host }),
-          setApps
+          setApps,
+          (validationErrors) => {
+            this.running = "";
+            this.error.siteTask = this.$t("sites." + validationErrors[0].error);
+          }
         );
       } else {
         setApps();
@@ -801,6 +1070,125 @@ export default {
           this.listSites();
         }
       );
+    },
+    askSiteState(site, state) {
+      const key =
+        state === "active"
+          ? site.state === "stopped"
+            ? "start"
+            : "resume"
+          : state === "suspended"
+          ? "suspend"
+          : "stop";
+      this.confirm = {
+        shown: true,
+        title: this.$t("sites.confirm_" + key + "_title", { site: site.host }),
+        description: this.$t("sites.confirm_" + key, { site: site.host }),
+        warning:
+          site.default && state !== "active"
+            ? this.$t("sites.confirm_default_site_warning")
+            : "",
+        button: this.$t("sites." + key),
+        danger: state === "stopped",
+        action: () => this.setSiteState(site, state),
+      };
+    },
+    confirmed() {
+      const action = this.confirm.action;
+      this.confirm.shown = false;
+      if (action) action();
+    },
+    setSiteState(site, state) {
+      this.running = "state";
+      this.error.siteTask = "";
+      this.runTask(
+        "set-site-state",
+        { name: site.name, state },
+        this.$t("sites.setting_state", {
+          site: site.host,
+          state: this.$t("sites.state_" + state),
+        }),
+        () => {
+          this.running = "";
+          this.listSites();
+        },
+        (validationErrors) => {
+          this.running = "";
+          this.error.siteTask = this.$t("sites." + validationErrors[0].error);
+        }
+      );
+    },
+    askRebuild(target) {
+      const site = this.repair.name;
+      this.confirm = {
+        shown: true,
+        title: this.$t("repair.confirm_title_" + target),
+        description: this.$t("repair.confirm_" + target, {
+          sites: site || this.$t("repair.all_sites"),
+        }),
+        warning:
+          target === "all" && this.repair.rebuild_image
+            ? this.$t("repair.rebuild_image_warning")
+            : this.$t("repair.confirm_warning"),
+        button: this.$t("repair.rebuild_" + target),
+        danger: target === "all",
+        action: () => this.rebuild(target),
+      };
+    },
+    async rebuild(target) {
+      const data = { target, migrate: this.repair.migrate };
+      if (this.repair.name) data.name = this.repair.name;
+      if (target === "all" && this.repair.rebuild_image) {
+        data.rebuild_image = true;
+      }
+      this.running = "rebuild";
+      this.rebuildProgress = 0;
+      this.rebuildResult = null;
+      this.error.siteTask = "";
+      const eventId = this.getUuid();
+      const action = "rebuild-site";
+      const done = () => {
+        this.core.$root.$off(`${action}-progress-${eventId}`);
+        this.running = "";
+        this.listSites();
+      };
+      this.core.$root.$on(`${action}-progress-${eventId}`, (progress) => {
+        this.rebuildProgress = progress;
+      });
+      this.core.$root.$once(
+        `${action}-completed-${eventId}`,
+        (taskContext, taskResult) => {
+          this.rebuildResult = taskResult.output;
+          done();
+        }
+      );
+      this.core.$root.$once(`${action}-aborted-${eventId}`, (taskResult) => {
+        console.error(`${action} aborted`, taskResult);
+        this.error.siteTask = this.$t("error.generic_error");
+        done();
+      });
+      this.core.$root.$once(
+        `${action}-validation-failed-${eventId}`,
+        (validationErrors) => {
+          this.error.siteTask = this.$t("repair." + validationErrors[0].error);
+          done();
+        }
+      );
+      const res = await to(
+        this.createModuleTaskForApp(this.instanceName, {
+          action,
+          data,
+          extra: {
+            title: this.$t("repair.rebuilding", { target }),
+            isProgressNotified: true,
+            eventId,
+          },
+        })
+      );
+      if (res[0]) {
+        this.error.siteTask = this.getErrorMessage(res[0]);
+        done();
+      }
     },
     async listArchived() {
       this.loading.listArchived = true;
@@ -904,6 +1292,20 @@ export default {
 .failure-list {
   list-style: disc;
   margin-left: 1.5rem;
+}
+
+.repair-list {
+  list-style: disc;
+  margin-left: 1.5rem;
+}
+
+.repair-button {
+  margin-top: 1rem;
+  margin-right: 1rem;
+}
+
+.repair-progress {
+  margin-top: 1rem;
 }
 
 .helper {

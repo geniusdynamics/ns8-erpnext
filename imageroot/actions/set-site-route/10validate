@@ -16,13 +16,21 @@ import erpnext_sites as es  # noqa: E402
 
 agent.set_weight(os.path.basename(__file__), 0)  # Validation step, no task progress at all
 
-name = json.load(sys.stdin)["name"]
-error = None
-if name == es.DEFAULT_SITE:
-    error = "use_configure_module_for_default_site"
-elif name not in es.load_sites():
-    error = "site_not_found"
-if error:
+
+def fail(field, error, value):
     agent.set_status("validation-failed")
-    json.dump([{"field": "name", "parameter": "name", "value": name, "error": error}], fp=sys.stdout)
+    json.dump([{"field": field, "parameter": field, "value": value, "error": error}], fp=sys.stdout)
     sys.exit(3)
+
+
+request = json.load(sys.stdin)
+name = request["name"]
+if name != es.DEFAULT_SITE and name not in es.load_sites():
+    fail("name", "site_not_found", name)
+if name == es.DEFAULT_SITE and not os.environ.get("TRAEFIK_HOST"):
+    fail("name", "module_not_configured", name)
+if "ip_allowlist" in request:
+    try:
+        es.normalize_allowlist(request["ip_allowlist"])
+    except ValueError as ex:
+        fail("ip_allowlist", "ip_allowlist_not_valid", str(ex))

@@ -1,0 +1,37 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "set-site-state input",
+    "$id": "http://nethserver.org/json-schema/task/input/erpnext/set-site-state",
+    "description": "Suspend, stop or start a site. suspended: the route stays, the frontend answers 503 with a suspended page, maintenance mode and pause_scheduler are set. stopped: as suspended, plus the Traefik route is removed and the scheduler is disabled. active: the route and the flags the site had before are put back. The bench processes are shared: they keep running for the other sites.",
+    "examples": [
+        {
+            "name": "erp2.example.org",
+            "state": "suspended"
+        },
+        {
+            "name": "frontend",
+            "state": "active"
+        }
+    ],
+    "type": "object",
+    "required": [
+        "name",
+        "state"
+    ],
+    "additionalProperties": false,
+    "properties": {
+        "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+$",
+            "description": "Site name, as list-sites returns it"
+        },
+        "state": {
+            "type": "string",
+            "enum": [
+                "active",
+                "suspended",
+                "stopped"
+            ]
+        }
+    }
+}

@@ -6,23 +6,23 @@
 #
 
 #
-# Set the Traefik route of every added site again (the default site has the
-# module route, set by configure-module). Let's Encrypt stays off: the DNS
-# may not point to this node yet.
+# Set the Traefik route of every added site again, with its IP allowlist
+# (configure-module set the module route of the default site). A stopped
+# site gets no route, a suspended one keeps its "suspended" page (nginx).
+# Let's Encrypt stays off: the DNS may not point to this node yet.
 #
 
 import os
 import sys
 
-import agent
-
 sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
 import erpnext_sites as es  # noqa: E402
 
 sites = es.load_sites()
-for name, opts in sorted(sites.items()):
+for opts in sites.values():
     opts["lets_encrypt"] = False
-    es.set_site_route(name, bool(opts.get("http2https", True)), False)
 es.save_sites(sites)
-if es.write_nginx_map(sites):
-    agent.run_helper("systemctl", "--user", "try-restart", "frontend.service").check_returncode()
+for name in sorted(sites):
+    es.apply_site_route(name)
+if es.write_nginx_map():
+    es.restart_frontend()

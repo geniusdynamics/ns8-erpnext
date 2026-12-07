@@ -1,0 +1,102 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "configure-phpmyadmin input",
+    "$id": "http://nethserver.org/json-schema/task/input/erpnext/configure-phpmyadmin",
+    "description": "Settings of the built-in phpMyAdmin of the module MariaDB. Off by default. Login is the phpMyAdmin cookie login with a MariaDB user: no auto-login.",
+    "examples": [
+        {
+            "enabled": true,
+            "running": true,
+            "access": "local"
+        },
+        {
+            "enabled": true,
+            "running": true,
+            "access": "host",
+            "host": "pma.example.org",
+            "http2https": true,
+            "lets_encrypt": true,
+            "ip_allowlist": [
+                "192.168.1.0/24"
+            ],
+            "allow_root": false,
+            "readonly_user": true,
+            "readonly_password": "Choose a long password"
+        },
+        {
+            "enabled": true,
+            "running": false,
+            "access": "path",
+            "path": "/phpmyadmin"
+        },
+        {
+            "enabled": false
+        }
+    ],
+    "type": "object",
+    "required": [
+        "enabled"
+    ],
+    "additionalProperties": false,
+    "properties": {
+        "enabled": {
+            "type": "boolean",
+            "description": "phpMyAdmin is set up: route (public access) and service. false removes both."
+        },
+        "running": {
+            "type": "boolean",
+            "description": "The phpMyAdmin container runs, and starts with the module. Default: the value of enabled."
+        },
+        "access": {
+            "type": "string",
+            "enum": [
+                "local",
+                "host",
+                "path"
+            ],
+            "description": "local: no route, reachable only through an SSH tunnel to the module port, as http://phpmyadmin.localhost:<local port>/. host: own Traefik route on host. path: a path of the module host."
+        },
+        "host": {
+            "type": "string",
+            "maxLength": 253,
+            "description": "Host name of the route, for access host"
+        },
+        "path": {
+            "type": "string",
+            "pattern": "^/[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Path on the module host, for access path. Default /phpmyadmin"
+        },
+        "http2https": {
+            "type": "boolean",
+            "description": "Redirect HTTP to HTTPS. Default true."
+        },
+        "lets_encrypt": {
+            "type": "boolean",
+            "description": "Request a Let's Encrypt certificate for host (access host only). Default false."
+        },
+        "ip_allowlist": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "Client addresses allowed to reach the route, IPv4 or IPv6 addresses or CIDR networks, enforced by Traefik (403 for the others). Empty: no restriction.",
+            "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 49
+            }
+        },
+        "allow_root": {
+            "type": "boolean",
+            "description": "Accept logins of the MariaDB root user. Default false."
+        },
+        "readonly_user": {
+            "type": "boolean",
+            "description": "Keep the MariaDB user pma_readonly, with SELECT and SHOW VIEW on the site databases. false drops it. Omitted: unchanged."
+        },
+        "readonly_password": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 128,
+            "description": "New password of pma_readonly. Required to create it. Not stored by the module."
+        }
+    }
+}

@@ -33,3 +33,13 @@ response = agent.tasks.run(
 
 # Check if traefik configuration has been successfull
 agent.assert_exp(response['exit_code'] == 0)
+
+# Routes of the added sites and of phpMyAdmin (best effort: ns8-traefik
+# also drops the routes of a removed module)
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_sites  # noqa: E402
+import erpnext_pma  # noqa: E402
+
+for name in erpnext_sites.load_sites():
+    erpnext_sites.delete_site_route(name)
+agent.tasks.run(agent_id=default_traefik_id, action='delete-route', data={'instance': erpnext_pma.route_instance()})

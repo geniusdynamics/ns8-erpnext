@@ -26,7 +26,7 @@ def fail(field, error, value):
     sys.exit(3)
 
 
-if not es.HOST_RE.match(host):
+if not es.HOST_RE.match(host) or host.endswith(".localhost"):
     fail("host", "host_not_valid", host)
 if host == os.environ.get("TRAEFIK_HOST") or host in es.load_sites():
     fail("host", "site_already_exists", host)
@@ -35,5 +35,9 @@ if agent.http_route_in_use(domain=host):
 unknown = [a for a in request.get("apps", []) if a not in es.image_apps()]
 if unknown:
     fail("apps", "app_not_in_image", ",".join(unknown))
+try:
+    es.normalize_allowlist(request.get("ip_allowlist", []))
+except ValueError as ex:
+    fail("ip_allowlist", "ip_allowlist_not_valid", str(ex))
 if not os.environ.get("ERPNEXT_IMAGE") or not es.is_running("backend"):
     fail("host", "module_not_running", host)

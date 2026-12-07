@@ -1,0 +1,48 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "rebuild-site input",
+    "$id": "http://nethserver.org/json-schema/task/input/erpnext/rebuild-site",
+    "description": "Repair an instance that answers Internal Server Error, without dropping data. frontend: recreate the nginx container (fresh copy of the image assets) and clear the website cache. backend: recreate the backend, websocket, worker and scheduler containers and clear the caches, optionally bench migrate. all: both; rebuild_image also builds the image again from the pins of the last build (assets compiled again).",
+    "examples": [
+        {
+            "target": "frontend"
+        },
+        {
+            "target": "backend",
+            "name": "erp2.example.org",
+            "migrate": true
+        },
+        {
+            "target": "all",
+            "rebuild_image": true
+        }
+    ],
+    "type": "object",
+    "required": [
+        "target"
+    ],
+    "additionalProperties": false,
+    "properties": {
+        "target": {
+            "type": "string",
+            "enum": [
+                "frontend",
+                "backend",
+                "all"
+            ]
+        },
+        "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+$",
+            "description": "Site for the per-site steps (caches, migrate). Omitted: every site. Containers are always recreated for the whole instance."
+        },
+        "migrate": {
+            "type": "boolean",
+            "description": "Run bench migrate on the site(s) (backend, all). Default false."
+        },
+        "rebuild_image": {
+            "type": "boolean",
+            "description": "Build the ERPNext image again first, from the pins of the last build (target all only). Takes as long as the first configuration. Default false."
+        }
+    }
+}

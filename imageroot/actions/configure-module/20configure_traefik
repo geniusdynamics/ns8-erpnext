@@ -35,6 +35,17 @@ default_traefik_id = agent.resolve_agent_id('traefik@node')
 if default_traefik_id is None:
     sys.exit(2)
 
+# State and IP allowlist of the default site (set-site-state,
+# set-site-route): a stopped default site has no route
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_sites  # noqa: E402
+
+default_site = erpnext_sites.site_options(erpnext_sites.DEFAULT_SITE)
+if default_site["state"] == "stopped":
+    print("The default site is stopped: its route stays removed", file=sys.stderr)
+    erpnext_sites.delete_site_route(erpnext_sites.DEFAULT_SITE)
+    sys.exit(0)
+
 response = agent.tasks.run(
     agent_id=agent.resolve_agent_id('traefik@node'),
     action='set-route',
@@ -43,7 +54,8 @@ response = agent.tasks.run(
         'url':  'http://127.0.0.1:' + os.environ["TCP_PORT"],
         'host': host,
         'http2https': h2hs,
-        'lets_encrypt': le
+        'lets_encrypt': le,
+        'ip_allowlist': default_site["ip_allowlist"],
     },
 )
 
