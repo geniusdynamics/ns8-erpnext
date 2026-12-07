@@ -1,0 +1,285 @@
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+"""Built-in phpMyAdmin for the MariaDB of the module (off by default).
+
+phpMyAdmin (official image, Apache) runs in the erp-next pod as
+phpmyadmin.service and listens on 127.0.0.1:8090 of the pod network, which
+is not published. The frontend nginx of the pod proxies to it the requests
+whose Host header is
+
+- phpmyadmin.localhost: local access through an SSH tunnel to the module
+  port (TCP_PORT), always available while phpMyAdmin runs;
+- the host of its own Traefik route (access "host"), or the Host that
+  Traefik sets on the requests of its path route (access "path").
+
+Settings, in state/ (non secret, saved by the backup):
+
+    phpmyadmin.json   enabled, running, access (local, host, path), host,
+                      path, http2https, lets_encrypt, ip_allowlist,
+                      allow_root, readonly_user
+
+and in state/phpmyadmin/ (0700, generated, not saved by the backup):
+
+    blowfish.inc.php      cookie encryption secret, 0600
+    config.user.inc.php   hardening of the phpMyAdmin configuration
+    phpmyadmin.env        environment of the container (no secret)
+
+Authentication is the phpMyAdmin cookie login against MariaDB: no
+auto-login, no stored password. Root logins are refused unless allow_root.
+"""
+
+import json
+import os
+import re
+import secrets
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import erpnext_sites as es  # noqa: E402
+
+SETTINGS_FILE = "phpmyadmin.json"
+CONF_DIR = "phpmyadmin"
+BLOWFISH_FILE = os.path.join(CONF_DIR, "blowfish.inc.php")
+USER_CONFIG_FILE = os.path.join(CONF_DIR, "config.user.inc.php")
+ENV_FILE = os.path.join(CONF_DIR, "phpmyadmin.env")
+SERVICE = "phpmyadmin.service"
+LOCAL_HOST = "phpmyadmin.localhost"
+PORT = 8090
+READONLY_USER = "pma_readonly"
+ACCESS = ("local", "host", "path")
+PATH_RE = re.compile(r"^/[a-z0-9][a-z0-9._-]{0,62}$")
+
+DEFAULTS = {
+    "enabled": False,
+    "running": False,
+    "access": "local",
+    "host": "",
+    "path": "/phpmyadmin",
+    "http2https": True,
+    "lets_encrypt": False,
+    "ip_allowlist": [],
+    "allow_root": False,
+    "readonly_user": False,
+}
+
+
+def load_settings():
+    settings = dict(DEFAULTS)
+    try:
+        with open(SETTINGS_FILE) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            settings.update({k: v for k, v in data.items() if k in DEFAULTS})
+    except (FileNotFoundError, ValueError):
+        pass
+    if settings["access"] not in ACCESS:
+        settings["access"] = "local"
+    if not isinstance(settings["ip_allowlist"], list):
+        settings["ip_allowlist"] = []
+    return settings
+
+
+def save_settings(settings):
+    data = {k: settings.get(k, v) for k, v in DEFAULTS.items()}
+    tmp = SETTINGS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.replace(tmp, SETTINGS_FILE)
+
+
+def route_instance():
+    return f"{os.environ['MODULE_ID']}-phpmyadmin"
+
+
+def public_host(settings):
+    """Host name of the public URL, "" for local access"""
+    if settings["access"] == "host":
+        return settings["host"]
+    if settings["access"] == "path":
+        return os.environ.get("TRAEFIK_HOST", "")
+    return ""
+
+
+def public_url(settings):
+    host = public_host(settings)
+    if not host:
+        return ""
+    scheme = "https://" if settings["http2https"] else "http://"
+    path = settings["path"] + "/" if settings["access"] == "path" else "/"
+    return scheme + host + path
+
+
+def nginx_block(settings=None):
+    """Server block of the frontend nginx for phpMyAdmin (see the module
+    docstring). Disabled or stopped, it answers itself."""
+    if settings is None:
+        settings = load_settings()
+    names = [LOCAL_HOST]
+    if settings["enabled"] and settings["access"] == "host" and settings["host"]:
+        names.append(settings["host"].lower())
+    lines = [
+        "server {",
+        "    listen 8080;",
+        "    server_name " + " ".join(names) + ";",
+        "    client_max_body_size 64m;",
+        "    location / {",
+    ]
+    if settings["enabled"] and settings["running"]:
+        lines += [
+            f"        proxy_pass http://127.0.0.1:{PORT};",
+            "        proxy_http_version 1.1;",
+            "        proxy_set_header Host $host;",
+            "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+            "        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;",
+            "        proxy_read_timeout 600;",
+        ]
+    else:
+        state = "stopped" if settings["enabled"] else "not enabled"
+        lines += [
+            "        default_type text/plain;",
+            f"        return {503 if settings['enabled'] else 404} 'phpMyAdmin is {state}.';",
+        ]
+    lines += ["    }", "}"]
+    return lines
+
+
+USER_CONFIG = """<?php
+// Generated by the erpnext module: do not edit
+$cfg['Servers'][1]['auth_type'] = 'cookie';
+$cfg['Servers'][1]['AllowNoPassword'] = false;
+$cfg['Servers'][1]['AllowRoot'] = {allow_root};
+$cfg['AllowArbitraryServer'] = false;
+$cfg['LoginCookieValidity'] = 1800;
+$cfg['LoginCookieStore'] = 0;
+$cfg['VersionCheck'] = false;
+$cfg['SendErrorReports'] = 'never';
+$cfg['ShowPhpInfo'] = false;
+$cfg['ShowChgPassword'] = true;
+$cfg['ShowServerInfo'] = false;
+"""
+
+
+def write_config(settings=None):
+    """Write the files of state/phpmyadmin/. The blowfish secret is made
+    once, 0600 from the start; the container copies it for Apache."""
+    if settings is None:
+        settings = load_settings()
+    os.makedirs(CONF_DIR, mode=0o700, exist_ok=True)
+    os.chmod(CONF_DIR, 0o700)
+    if not os.path.exists(BLOWFISH_FILE):
+        fd = os.open(BLOWFISH_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            # 32 characters: the length phpMyAdmin 5.2 wants
+            f.write("<?php\n$cfg['blowfish_secret'] = '" + secrets.token_hex(16) + "';\n")
+    os.chmod(BLOWFISH_FILE, 0o600)
+    with open(USER_CONFIG_FILE, "w") as f:
+        f.write(USER_CONFIG.replace("{allow_root}", "true" if settings["allow_root"] else "false"))
+    os.chmod(USER_CONFIG_FILE, 0o644)
+    env = {
+        "PMA_HOST": "127.0.0.1",
+        "PMA_PORT": "3306",
+        "APACHE_PORT": str(PORT),
+        "HIDE_PHP_VERSION": "1",
+        "UPLOAD_LIMIT": "64M",
+    }
+    url = public_url(settings)
+    if url:
+        env["PMA_ABSOLUTE_URI"] = url
+    with open(ENV_FILE, "w") as f:
+        f.write("".join(f"{k}={v}\n" for k, v in sorted(env.items())))
+    os.chmod(ENV_FILE, 0o644)
+
+
+def apply_route(settings, lets_encrypt=None):
+    """Own Traefik route for access "host" or "path"; none otherwise"""
+    import agent
+    import agent.tasks
+
+    traefik = agent.resolve_agent_id("traefik@node")
+    if traefik is None:
+        raise es.SiteError("cannot find the Traefik instance of the node")
+    if not settings["enabled"] or settings["access"] == "local":
+        agent.tasks.run(agent_id=traefik, action="delete-route", data={"instance": route_instance()})
+        return
+    le = settings["lets_encrypt"] if lets_encrypt is None else lets_encrypt
+    data = {
+        "instance": route_instance(),
+        "url": "http://127.0.0.1:" + os.environ["TCP_PORT"],
+        "http2https": settings["http2https"],
+        "ip_allowlist": list(settings["ip_allowlist"]),
+    }
+    if settings["access"] == "host":
+        data.update({
+            "host": settings["host"],
+            "path": None,
+            "strip_prefix": False,
+            "headers": {},
+            "lets_encrypt": le,
+            "lets_encrypt_cleanup": True,
+        })
+    else:
+        # A path of the module host: Traefik strips the path and sets the
+        # Host header that the frontend nginx sends to phpMyAdmin. The
+        # certificate is the one of the module route: never clean it up.
+        data.update({
+            "host": os.environ["TRAEFIK_HOST"],
+            "path": settings["path"],
+            "strip_prefix": True,
+            "headers": {"request": {"Host": LOCAL_HOST}},
+            "lets_encrypt": False,
+            "lets_encrypt_cleanup": False,
+        })
+    response = agent.tasks.run(agent_id=traefik, action="set-route", data=data)
+    if response["exit_code"] != 0:
+        raise es.SiteError(f"set-route of phpMyAdmin failed: {response.get('error', '')}")
+
+
+def apply_service(settings):
+    """phpmyadmin.service is wanted by erp-next.service while it is enabled:
+    it starts with the module, and stops with it (BindsTo)"""
+    import agent
+
+    if settings["enabled"] and settings["running"]:
+        agent.run_helper("systemctl", "--user", "enable", SERVICE).check_returncode()
+        agent.run_helper("systemctl", "--user", "restart", SERVICE).check_returncode()
+    else:
+        agent.run_helper("systemctl", "--user", "disable", "--now", SERVICE).check_returncode()
+
+
+def apply(settings, lets_encrypt=None):
+    """Apply the settings: configuration files, nginx, route, service"""
+    write_config(settings)
+    if es.write_nginx_map():
+        es.restart_frontend()
+    apply_route(settings, lets_encrypt)
+    apply_service(settings)
+
+
+def sql_string(value):
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def set_readonly_user(password):
+    """Create or update the read-only MariaDB user pma_readonly (SELECT and
+    SHOW VIEW on the databases of the Frappe sites, named _<hash>), or drop
+    it if password is None. The SQL goes through stdin: the password is on
+    no command line and in no log."""
+    hosts = ("127.0.0.1", "localhost")
+    if password is None:
+        sql = "".join(f"DROP USER IF EXISTS '{READONLY_USER}'@'{h}';\n" for h in hosts)
+    else:
+        sql = ""
+        for h in hosts:
+            account = f"'{READONLY_USER}'@'{h}'"
+            sql += f"CREATE USER IF NOT EXISTS {account} IDENTIFIED BY {sql_string(password)};\n"
+            sql += f"ALTER USER {account} IDENTIFIED BY {sql_string(password)};\n"
+            sql += f"GRANT SELECT, SHOW VIEW ON `\\_%`.* TO {account};\n"
+    es.mariadb(sql)
+
+
+def readonly_user_exists():
+    out = es.mariadb(f"SELECT COUNT(*) FROM mysql.user WHERE User='{READONLY_USER}'", check=False)
+    return bool(out and out.strip() not in ("", "0"))

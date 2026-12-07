@@ -28,6 +28,12 @@ const routes = [
       import(/* webpackChunkName: "sites" */ "../views/Sites.vue"),
   },
   {
+    path: "/database",
+    name: "database",
+    component: () =>
+      import(/* webpackChunkName: "database" */ "../views/Database.vue"),
+  },
+  {
     path: "/backuprestore",
     name: "backuprestore",
     // route level code-splitting

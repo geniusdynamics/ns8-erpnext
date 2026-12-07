@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# Apply the phpMyAdmin settings (bin/erpnext_pma.py): route and service.
+# Let's Encrypt stays off: the DNS may not point to this node yet. A restore
+# starts from a new MariaDB user table: the read-only user must be set again.
+#
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import agent  # noqa: E402
+import erpnext_pma  # noqa: E402
+
+# The host of the module may be newer than the environment of this step
+os.environ.update({k: v for k, v in agent.read_envfile("environment").items() if k.startswith("TRAEFIK_")})
+settings = erpnext_pma.load_settings()
+settings["lets_encrypt"] = False
+if os.path.basename(os.path.dirname(os.path.abspath(__file__))) == "restore-module":
+    settings["readonly_user"] = False
+erpnext_pma.save_settings(settings)
+erpnext_pma.apply(settings)

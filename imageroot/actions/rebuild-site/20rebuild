@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# Repair an instance that answers "Internal Server Error". No data is
+# dropped: the sites volume, the databases and Redis queues stay.
+#
+# frontend  module-wide: write the nginx configuration again and recreate
+#           the frontend (nginx) container from the image, with a fresh
+#           copy of the compiled assets; per site: clear-website-cache.
+# backend   module-wide: recreate the backend, websocket, worker and
+#           scheduler containers from the image; per site: clear-cache,
+#           clear-website-cache and, with "migrate", bench migrate (then
+#           the containers restart again to load the migrated code).
+# all       both, backend first. With "rebuild_image", the ERPNext image is
+#           built again first, from the pins of the last build (same code,
+#           assets compiled again by bench build), the sites are dumped as
+#           before any migrate, and every container uses the new image.
+#
+# Without "name" the per-site steps run on every site. The containers are
+# shared by every site: recreating them is always module-wide. The anonymous
+# volumes of the image (sites/assets) left by the old containers are
+# removed: they only hold copies of the image assets.
+#
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import agent
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_sites as es  # noqa: E402
+
+BACKEND_UNITS = ["backend.service", "websocket.service", "queue-short.service", "queue-long.service",
+                 "scheduler.service"]
+FRONTEND_UNITS = ["frontend.service"]
+
+request = json.load(sys.stdin)
+target = request["target"]
+migrate = request.get("migrate", False)
+rebuild_image = request.get("rebuild_image", False)
+do_backend = target in ("backend", "all")
+do_frontend = target in ("frontend", "all")
+
+
+def step(percent, message):
+    agent.set_progress(percent)
+    es.log(f"[{percent}%] {message}")
+
+
+def systemctl(*args):
+    agent.run_helper("systemctl", "--user", *args).check_returncode()
+
+
+def remove_dangling_asset_volumes():
+    """Remove the anonymous volumes no container uses any more. Named
+    volumes (sites, logs, mysql-data...) are never touched."""
+    proc = es.podman("volume", "ls", "--quiet", "--filter", "dangling=true", check=False)
+    for vol in proc.stdout.split():
+        if not re.fullmatch(r"[0-9a-f]{64}", vol):
+            continue
+        anon = es.podman("volume", "inspect", "--format", "{{.Anonymous}}", vol, check=False)
+        if anon.returncode == 0 and anon.stdout.strip() == "true":
+            if es.podman("volume", "rm", vol, check=False).returncode == 0:
+                es.log(f"Removed the unused anonymous volume {vol[:12]}")
+
+
+def recreate(units):
+    """Stop the units (their containers are removed), drop the dangling
+    anonymous volumes, start them again: new containers from the image"""
+    systemctl("stop", *units)
+    remove_dangling_asset_volumes()
+    systemctl("start", *units)
+
+
+def target_sites():
+    sites = es.list_sites()
+    if request.get("name"):
+        return [s for s in sites if s == request["name"]]
+    return sites
+
+
+def wait_online(sites, timeout=600):
+    """Health check of the active sites through the frontend"""
+    deadline = time.time() + timeout
+    result = {}
+    for site in sites:
+        opts = es.site_options(site)
+        if opts["state"] != "active" or not opts["host"]:
+            result[site] = None
+            continue
+        while not es.site_answers(opts["host"]):
+            if time.time() > deadline:
+                break
+            time.sleep(5)
+        result[site] = es.site_answers(opts["host"])
+    return result
+
+
+try:
+    image_rebuilt = False
+    if rebuild_image:
+        step(2, "Building the ERPNext image again from the pins of the last build")
+        if os.path.exists(".app_json_cache"):
+            os.remove(".app_json_cache")
+        build = os.path.join(os.environ["AGENT_INSTALL_DIR"], "actions", "configure-module", "30build_docker_image")
+        proc = subprocess.run([build], stdout=sys.stderr, stderr=sys.stderr)
+        if proc.returncode != 0:
+            raise es.SiteError(f"the image build failed with exit code {proc.returncode}")
+        image_rebuilt = True
+        if os.path.exists(".image_changed"):
+            os.remove(".image_changed")
+            step(45, "Dumping every site before the new image migrates them")
+            subprocess.run(["dump-before-migrate"], stdout=sys.stderr, stderr=sys.stderr).check_returncode()
+            migrate = True
+
+    base = 50 if rebuild_image else 5
+    if do_backend:
+        step(base, "Recreating the backend, websocket, worker and scheduler containers")
+        recreate(BACKEND_UNITS)
+        es.wait_ready()
+        sites = target_sites()
+        for i, site in enumerate(sites):
+            step(base + 5 + int(25 * i / max(len(sites), 1)), f"Clearing the caches of site {site}")
+            es.bench("--site", site, "clear-cache", locked=True)
+            es.bench("--site", site, "clear-website-cache", locked=True)
+            if migrate:
+                es.log(f"Migrating site {site}")
+                es.bench("--site", site, "migrate", locked=True)
+        if migrate:
+            step(base + 32, "Restarting the backend containers on the migrated sites")
+            recreate(BACKEND_UNITS)
+            es.wait_ready()
+
+    if do_frontend:
+        step(base + 35 if do_backend else 10, "Recreating the frontend (nginx) container")
+        es.write_nginx_map()
+        recreate(FRONTEND_UNITS)
+        if es.is_running("backend"):
+            for site in target_sites():
+                es.bench("--site", site, "clear-website-cache", locked=True)
+        else:
+            es.log(agent.SD_WARNING + "The backend does not run: website caches not cleared")
+
+    step(90, "Checking that the sites answer")
+    online = wait_online(target_sites() if es.is_running("backend") else [])
+except (es.SiteError, subprocess.CalledProcessError) as ex:
+    print(agent.SD_ERR + f"rebuild-site {target} failed: {ex}", file=sys.stderr)
+    sys.exit(1)
+
+failed = [s for s, ok in online.items() if ok is False]
+if failed:
+    print(agent.SD_WARNING + "Sites that do not answer after the rebuild: " + ", ".join(failed), file=sys.stderr)
+json.dump({
+    "target": target,
+    "image_rebuilt": image_rebuilt,
+    "migrated": bool(migrate and do_backend),
+    "sites": [{"name": s, "state": es.site_options(s)["state"], "online": ok} for s, ok in sorted(online.items())],
+}, fp=sys.stdout)

@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# Reader-safe: the phpMyAdmin settings and state. No secret: the blowfish
+# secret and the passwords never leave the node.
+#
+
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_pma as pma  # noqa: E402
+import erpnext_sites as es  # noqa: E402
+
+settings = pma.load_settings()
+active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", pma.SERVICE]).returncode == 0
+out = {k: settings[k] for k in pma.DEFAULTS}
+out.update({
+    "active": active and es.is_running("phpmyadmin"),
+    "url": pma.public_url(settings) if settings["enabled"] else "",
+    "local_host": pma.LOCAL_HOST,
+    "local_port": int(os.environ.get("TCP_PORT", "0") or 0),
+    "readonly_username": pma.READONLY_USER,
+})
+json.dump(out, fp=sys.stdout)

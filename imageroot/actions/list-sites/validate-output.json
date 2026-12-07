@@ -17,7 +17,10 @@
                         "erpnext"
                     ],
                     "certificate": "valid",
-                    "online": true
+                    "online": true,
+                    "ip_allowlist": [],
+                    "state": "active",
+                    "maintenance": false
                 },
                 {
                     "name": "erp2.example.org",
@@ -28,7 +31,12 @@
                     "exists": true,
                     "apps": [],
                     "certificate": "not_valid",
-                    "online": true
+                    "online": true,
+                    "ip_allowlist": [
+                        "192.168.1.0/24"
+                    ],
+                    "state": "suspended",
+                    "maintenance": true
                 }
             ],
             "available_apps": [
@@ -67,7 +75,9 @@
                 "http2https",
                 "lets_encrypt",
                 "exists",
-                "apps"
+                "apps",
+                "ip_allowlist",
+                "state"
             ],
             "properties": {
                 "name": {
@@ -110,6 +120,25 @@
                 "online": {
                     "type": "boolean",
                     "description": "The site answers /api/method/ping through the frontend"
+                },
+                "ip_allowlist": {
+                    "type": "array",
+                    "description": "Client addresses allowed by Traefik; empty: no restriction",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "active",
+                        "suspended",
+                        "stopped"
+                    ],
+                    "description": "active: published. suspended: the route answers 503 with a suspended page, scheduler paused. stopped: no route, scheduler disabled."
+                },
+                "maintenance": {
+                    "type": "boolean"
                 }
             }
         }

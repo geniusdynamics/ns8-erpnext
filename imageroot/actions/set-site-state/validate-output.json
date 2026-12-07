@@ -1,0 +1,28 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "set-site-state output",
+    "$id": "http://nethserver.org/json-schema/task/output/erpnext/set-site-state",
+    "description": "The new state of the site and its flags",
+    "examples": [
+        {
+            "name": "erp2.example.org",
+            "state": "suspended",
+            "previous_state": "active",
+            "maintenance": true,
+            "scheduler_paused": true
+        }
+    ],
+    "type": "object",
+    "required": [
+        "name",
+        "state",
+        "previous_state"
+    ],
+    "properties": {
+        "name": {"type": "string"},
+        "state": {"type": "string", "enum": ["active", "suspended", "stopped"]},
+        "previous_state": {"type": "string", "enum": ["active", "suspended", "stopped"]},
+        "maintenance": {"type": "boolean"},
+        "scheduler_paused": {"type": "boolean"}
+    }
+}

@@ -15,6 +15,9 @@ A comprehensive ERP (Enterprise Resource Planning) solution for NethServer 8, po
 - [Advanced Usage](#advanced-usage)
 - [App catalogue](#-app-catalogue)
 - [Multiple sites](#-multiple-sites)
+- [Site states and IP allowlists](#-site-states-and-ip-allowlists)
+- [Repair](#-repair)
+- [phpMyAdmin](#-phpmyadmin)
 - [Backup & Restore](#backup--restore)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
@@ -278,7 +281,10 @@ Each site also has:
   Administrator can use the site and the scheduler is paused;
 - a status (`get-site-status`, read-only): jobs queued, running and failed,
   the latest failed methods, workers and scheduler state;
-- a health check in `list-sites` (`online`).
+- a health check in `list-sites` (`online`);
+- a state: active, suspended or stopped (`set-site-state`, see below);
+- an optional IP allowlist on its route (`ip_allowlist` of `add-site` and
+  `set-site-route`, also for the default site).
 
 Removed sites stay under `.archived_sites` in the sites volume:
 `list-archived-sites` (read-only) lists them with date and size,
@@ -290,6 +296,57 @@ for good.
 options, the installed apps and the state of the certificate that Traefik
 presents for each host. `remove-site` keeps a backup of the removed site in
 the sites volume, under `.archived_sites`.
+
+## ⏸️ Site states and IP allowlists
+
+A bench serves all its sites from shared processes, so a site is never
+"stopped" by stopping processes. Instead:
+
+- **suspended**: the route stays, the frontend answers every request for the
+  site with a 503 "Site suspended" page, maintenance mode and
+  `pause_scheduler` are set. Data is untouched.
+- **stopped**: as suspended, plus the Traefik route is removed (404) and the
+  scheduler is disabled. Jobs already queued for the site still run on the
+  shared workers; nothing new is queued.
+- **active**: the route and the maintenance and scheduler settings the site had
+  before are put back.
+
+The state survives restarts, updates, backup/restore and clone. Each site
+route can also be limited to an IP allowlist (CIDR list), enforced by
+Traefik (403 for other clients). Details, persistence and manual tests:
+[docs/site-states.md](docs/site-states.md).
+
+```bash
+api-cli run module/erpnext1/set-site-state --data '{"name":"erp2.example.org","state":"suspended"}'
+api-cli run module/erpnext1/set-site-route --data '{"name":"erp2.example.org","http2https":true,"lets_encrypt":false,"ip_allowlist":["192.168.1.0/24"]}'
+```
+
+## 🛠️ Repair
+
+When the sites answer "Internal Server Error", the **Repair** section of the
+Sites page (action `rebuild-site`) recreates the containers from the image and
+clears the caches, without removing data: `frontend` (nginx and assets),
+`backend` (backend, workers, websocket, scheduler; optional `migrate`) or
+`all` (optionally building the image again from the same pins). See
+[docs/repair.md](docs/repair.md) for what each target does and when to use it.
+
+```bash
+api-cli run module/erpnext1/rebuild-site --data '{"target":"backend","migrate":true}'
+```
+
+## 🗄️ phpMyAdmin
+
+A built-in phpMyAdmin for the MariaDB of the instance, **off by default**
+(page **phpMyAdmin**, actions `configure-phpmyadmin` and `get-phpmyadmin`).
+It can run local-only (SSH tunnel to the module port, then
+`http://phpmyadmin.localhost:<port>/`) or on its own Traefik route (host name
+or path, Let's Encrypt, IP allowlist). Login is the phpMyAdmin cookie login
+with a MariaDB user: root is refused unless allowed, and an optional read-only
+user `pma_readonly` can be created. See [docs/phpmyadmin.md](docs/phpmyadmin.md).
+
+```bash
+api-cli run module/erpnext1/configure-phpmyadmin --data '{"enabled":true,"running":true,"access":"local"}'
+```
 
 ## 💾 Backup & Restore
 
@@ -304,7 +361,8 @@ apps, scheduler state). A failed dump fails the backup. A backup saves:
 
 - the database dump of every site (`state/dumps`)
 - the `sites` volume: site configuration, public and private files
-- the module settings (host, apps of the image, selected apps)
+- the module settings (host, apps of the image, selected apps), the site
+  states and IP allowlists (`state/sites.json`) and the phpMyAdmin settings
 
 After Restic, `bin/module-cleanup-state` removes the dumps.
 

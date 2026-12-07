@@ -1,0 +1,49 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "rebuild-site output",
+    "$id": "http://nethserver.org/json-schema/task/output/erpnext/rebuild-site",
+    "description": "What the rebuild did and whether the sites answer afterwards",
+    "examples": [
+        {
+            "target": "all",
+            "image_rebuilt": false,
+            "migrated": false,
+            "sites": [
+                {
+                    "name": "frontend",
+                    "state": "active",
+                    "online": true
+                },
+                {
+                    "name": "erp2.example.org",
+                    "state": "suspended",
+                    "online": null
+                }
+            ]
+        }
+    ],
+    "type": "object",
+    "required": [
+        "target",
+        "image_rebuilt",
+        "migrated",
+        "sites"
+    ],
+    "properties": {
+        "target": {"type": "string", "enum": ["frontend", "backend", "all"]},
+        "image_rebuilt": {"type": "boolean"},
+        "migrated": {"type": "boolean"},
+        "sites": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "state", "online"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "state": {"type": "string", "enum": ["active", "suspended", "stopped"]},
+                    "online": {"type": ["boolean", "null"], "description": "Answers /api/method/ping; null for a site that is not active"}
+                }
+            }
+        }
+    }
+}

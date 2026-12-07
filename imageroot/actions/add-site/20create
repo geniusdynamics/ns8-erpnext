@@ -25,6 +25,7 @@ host = request["host"]
 http2https = request.get("http2https", True)
 lets_encrypt = request.get("lets_encrypt", False)
 apps = request.get("apps", [])
+ip_allowlist = es.normalize_allowlist(request.get("ip_allowlist", []))
 
 # The Administrator password reaches bench through an env file, never
 # through a command line
@@ -49,11 +50,12 @@ try:
     agent.set_progress(85)
 
     sites = es.load_sites()
-    sites[host] = {"http2https": http2https, "lets_encrypt": lets_encrypt}
+    sites[host] = {"http2https": http2https, "lets_encrypt": lets_encrypt, "ip_allowlist": ip_allowlist,
+                   "state": "active"}
     es.save_sites(sites)
     es.write_nginx_map(sites)
     es.restart_frontend()
-    es.set_site_route(host, http2https, lets_encrypt)
+    es.set_site_route(host, http2https, lets_encrypt, ip_allowlist)
 except Exception as ex:
     print(agent.SD_ERR + f"add-site {host} failed: {ex}", file=sys.stderr)
     if os.path.exists(pwfile):

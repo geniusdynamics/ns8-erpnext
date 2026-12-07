@@ -11,6 +11,9 @@
             "admin_password": "Nethesis,1234",
             "apps": [
                 "erpnext"
+            ],
+            "ip_allowlist": [
+                "192.168.1.0/24"
             ]
         }
     ],
@@ -49,6 +52,16 @@
             "items": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_]*$"
+            }
+        },
+        "ip_allowlist": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "Client addresses allowed to reach the site, IPv4 or IPv6 addresses or CIDR networks, enforced by Traefik (403 for the others). Default: empty, no restriction.",
+            "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 49
             }
         }
     }

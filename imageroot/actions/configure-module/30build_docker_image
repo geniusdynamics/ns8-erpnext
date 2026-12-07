@@ -91,7 +91,8 @@ if [ "$FORCE_REBUILD" != "true" ] && [ -f "$PINS_FILE" ] &&
   USE_PINS=1
   print_info "Building from the pins of the last build ($PINS_FILE)"
 fi
-pin() { [ -n "$USE_PINS" ] && jq -r "$1 // empty" "$PINS_FILE" 2>/dev/null; }
+# First line only: pins written by earlier releases may hold two lines
+pin() { [ -n "$USE_PINS" ] && jq -r "$1 // empty" "$PINS_FILE" 2>/dev/null | head -n 1; }
 
 FRAPPE_BUILD_REF=$(pin .build_image) || true
 FRAPPE_BASE_REF=$(pin .base_image) || true
@@ -268,9 +269,14 @@ if [ $? -eq 0 ]; then
 
   # Record the pins of this build: base image digests, image tag and the
   # commit of every app (written by the Dockerfile into .ns8-pins)
+  # One line only: with pipefail, grep -m 1 could make the pipeline fail
+  # (SIGPIPE of podman) after printing the digest, and the fallback added a
+  # second line to the pin, which broke the next build (restore, clone)
   digest_of() {
-    podman image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null |
-      grep -m 1 "^${1%%[:@]*}@sha256:" || echo "$1"
+    local digests digest
+    digests=$(podman image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null) || true
+    digest=$(printf '%s\n' "$digests" | awk -v p="${1%%[:@]*}@sha256:" 'index($0, p) == 1 && !found { print; found = 1 }')
+    echo "${digest:-$1}"
   }
   if commits=$(podman run --rm --entrypoint cat "$CUSTOM_IMAGE_FULL" /home/frappe/frappe-bench/.ns8-pins); then
     echo "$commits" | jq -R -n \

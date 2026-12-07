@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import json
+import os
+import sys
+
+import agent
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_pma as pma  # noqa: E402
+import erpnext_sites as es  # noqa: E402
+
+agent.set_weight(os.path.basename(__file__), 0)  # Validation step, no task progress at all
+
+# Paths of the ERPNext site that a path route must not hide
+RESERVED_PATHS = {"/api", "/app", "/assets", "/desk", "/files", "/private", "/protected", "/socket.io",
+                  "/login", "/logout", "/update-password", "/me", "/website_script.js"}
+
+
+def fail(field, error, value):
+    agent.set_status("validation-failed")
+    json.dump([{"field": field, "parameter": field, "value": value, "error": error}], fp=sys.stdout)
+    sys.exit(3)
+
+
+request = json.load(sys.stdin)
+current = pma.load_settings()
+enabled = request["enabled"]
+running = request.get("running", enabled)
+access = request.get("access", current["access"])
+
+if running and not enabled:
+    fail("running", "phpmyadmin_not_enabled", running)
+if enabled and access == "host":
+    host = request.get("host", "")
+    if not es.HOST_RE.match(host) or host.endswith(".localhost"):
+        fail("host", "host_not_valid", host)
+    if host == os.environ.get("TRAEFIK_HOST") or host in es.load_sites():
+        fail("host", "domain_already_used_by_a_site", host)
+    in_use_by_us = current["enabled"] and current["access"] == "host" and current["host"] == host
+    if not in_use_by_us and agent.http_route_in_use(domain=host):
+        fail("host", "domain_already_used_in_traefik", host)
+if enabled and access == "path":
+    path = request.get("path", current["path"])
+    if not os.environ.get("TRAEFIK_HOST"):
+        fail("access", "module_not_configured", access)
+    if not pma.PATH_RE.match(path) or path in RESERVED_PATHS:
+        fail("path", "path_not_valid", path)
+try:
+    es.normalize_allowlist(request.get("ip_allowlist", []))
+except ValueError as ex:
+    fail("ip_allowlist", "ip_allowlist_not_valid", str(ex))
+needs_db = running or "readonly_user" in request
+if needs_db and (not es.is_running("mariadb-app") or not es.is_running("frontend")):
+    fail("enabled", "module_not_running", enabled)
+if request.get("readonly_user") and not request.get("readonly_password") and not pma.readonly_user_exists():
+    fail("readonly_password", "readonly_password_required", "")

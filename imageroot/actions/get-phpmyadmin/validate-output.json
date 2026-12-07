@@ -1,0 +1,52 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "get-phpmyadmin output",
+    "$id": "http://nethserver.org/json-schema/task/output/erpnext/get-phpmyadmin",
+    "description": "Settings and state of the built-in phpMyAdmin. No secret.",
+    "examples": [
+        {
+            "enabled": true,
+            "running": true,
+            "access": "local",
+            "host": "",
+            "path": "/phpmyadmin",
+            "http2https": true,
+            "lets_encrypt": false,
+            "ip_allowlist": [],
+            "allow_root": false,
+            "readonly_user": false,
+            "active": true,
+            "url": "",
+            "local_host": "phpmyadmin.localhost",
+            "local_port": 20004,
+            "readonly_username": "pma_readonly"
+        }
+    ],
+    "type": "object",
+    "required": [
+        "enabled",
+        "running",
+        "access",
+        "active",
+        "url",
+        "local_host",
+        "local_port"
+    ],
+    "properties": {
+        "enabled": {"type": "boolean"},
+        "running": {"type": "boolean", "description": "Wanted state of the container"},
+        "access": {"type": "string", "enum": ["local", "host", "path"]},
+        "host": {"type": "string"},
+        "path": {"type": "string"},
+        "http2https": {"type": "boolean"},
+        "lets_encrypt": {"type": "boolean"},
+        "ip_allowlist": {"type": "array", "items": {"type": "string"}},
+        "allow_root": {"type": "boolean"},
+        "readonly_user": {"type": "boolean"},
+        "active": {"type": "boolean", "description": "The container runs now"},
+        "url": {"type": "string", "description": "Public URL, empty for local access or when disabled"},
+        "local_host": {"type": "string", "description": "Host name to use through an SSH tunnel to local_port"},
+        "local_port": {"type": "integer", "description": "Module port on the node loopback (TCP_PORT)"},
+        "readonly_username": {"type": "string"}
+    }
+}
