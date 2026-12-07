@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# Apply the phpMyAdmin settings (see bin/erpnext_pma.py). The password of
+# the read-only user reaches MariaDB through stdin; it is not stored.
+#
+
+import json
+import os
+import sys
+
+import agent
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_pma as pma  # noqa: E402
+import erpnext_sites as es  # noqa: E402
+
+request = json.load(sys.stdin)
+settings = pma.load_settings()
+settings["enabled"] = request["enabled"]
+settings["running"] = request.get("running", request["enabled"])
+for key in ("access", "host", "path", "http2https", "lets_encrypt", "allow_root"):
+    if key in request:
+        settings[key] = request[key]
+if "ip_allowlist" in request:
+    settings["ip_allowlist"] = es.normalize_allowlist(request["ip_allowlist"])
+
+try:
+    if "readonly_user" in request:
+        if request["readonly_user"]:
+            if request.get("readonly_password"):
+                pma.set_readonly_user(request["readonly_password"])
+            settings["readonly_user"] = True
+        else:
+            if settings["readonly_user"] or pma.readonly_user_exists():
+                pma.set_readonly_user(None)
+            settings["readonly_user"] = False
+    agent.set_progress(30)
+    pma.save_settings(settings)
+    pma.apply(settings)
+except (es.SiteError, OSError) as ex:
+    print(agent.SD_ERR + f"configure-phpmyadmin failed: {ex}", file=sys.stderr)
+    sys.exit(1)
+
+json.dump({"enabled": settings["enabled"], "running": settings["running"], "url": pma.public_url(settings)},
+          fp=sys.stdout)

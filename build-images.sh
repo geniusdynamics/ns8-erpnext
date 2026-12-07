@@ -50,7 +50,7 @@ buildah config --entrypoint=/ \
 	--label="org.nethserver.tcp-ports-demand=1" \
 	--label="org.nethserver.rootfull=0" \
     --label="org.nethserver.min-core=3.0.0" \
-	--label="org.nethserver.images=docker.io/mariadb:10.11.19  docker.io/redis:6.2.24-alpine3.22" \
+	--label="org.nethserver.images=docker.io/mariadb:10.11.19 docker.io/redis:6.2.24-alpine3.22 docker.io/library/phpmyadmin:5.2.3" \
 	"${container}"
 # Commit the image
 buildah commit "${container}" "${repobase}/${reponame}"

@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+#
+# The path route of phpMyAdmin is on the module host: follow a change of
+# host. The service itself restarted with the module (erp-next.service
+# wants it while it is enabled).
+#
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.environ["AGENT_INSTALL_DIR"], "bin"))
+import erpnext_pma  # noqa: E402
+
+settings = erpnext_pma.load_settings()
+if settings["enabled"]:
+    erpnext_pma.write_config(settings)
+    erpnext_pma.apply_route(settings)

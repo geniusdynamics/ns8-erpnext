@@ -1,0 +1,39 @@
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Built-in phpMyAdmin (see bin/erpnext_pma.py). Off by default:
+# configure-phpmyadmin enables this unit, which erp-next.service then wants.
+# It runs in the pod and listens on 127.0.0.1:8090 of the pod network, not
+# published; the frontend nginx proxies to it.
+
+[Unit]
+Description=Podman phpmyadmin.service
+BindsTo=erp-next.service
+After=erp-next.service mariadb-app.service frontend.service
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+EnvironmentFile=%S/state/environment
+Restart=always
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/phpmyadmin.pid %t/phpmyadmin.ctr-id
+ExecStartPre=runagent write-phpmyadmin-config
+ExecStart=/usr/bin/podman run --conmon-pidfile %t/phpmyadmin.pid \
+    --cidfile %t/phpmyadmin.ctr-id --cgroups=no-conmon \
+    --pod-id-file %t/erp-next.pod-id --replace -d --name phpmyadmin \
+    --env-file=%S/state/phpmyadmin/phpmyadmin.env \
+    -v %S/state/phpmyadmin/blowfish.inc.php:/run/ns8/blowfish.inc.php:ro,Z \
+    -v %S/state/phpmyadmin/config.user.inc.php:/etc/phpmyadmin/config.user.inc.php:ro,Z \
+    -v %S/bin/phpmyadmin-entrypoint:/ns8-entrypoint:ro,Z \
+    --entrypoint=/ns8-entrypoint \
+    ${PHPMYADMIN_IMAGE} apache2-foreground
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/phpmyadmin.ctr-id -t 10
+SyslogIdentifier=%u
+ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile %t/phpmyadmin.ctr-id
+PIDFile=%t/phpmyadmin.pid
+Type=forking
+
+[Install]
+WantedBy=erp-next.service

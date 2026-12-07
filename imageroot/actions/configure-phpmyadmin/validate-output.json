@@ -1,0 +1,24 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "configure-phpmyadmin output",
+    "$id": "http://nethserver.org/json-schema/task/output/erpnext/configure-phpmyadmin",
+    "description": "phpMyAdmin state after the change",
+    "examples": [
+        {
+            "enabled": true,
+            "running": true,
+            "url": "https://pma.example.org/"
+        }
+    ],
+    "type": "object",
+    "required": [
+        "enabled",
+        "running",
+        "url"
+    ],
+    "properties": {
+        "enabled": {"type": "boolean"},
+        "running": {"type": "boolean"},
+        "url": {"type": "string", "description": "Public URL, empty for local access"}
+    }
+}

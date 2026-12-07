@@ -1,0 +1,14 @@
+#!/bin/sh
+
+#
+# Copyright (C) 2026 Genius Dynamics
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+# Entrypoint of the phpMyAdmin container. On the node the blowfish secret
+# is a 0600 file of the module user (root in the container): copy it into
+# the container, readable by Apache (www-data), then run the entrypoint of
+# the image, which keeps an existing config.secret.inc.php.
+set -e
+install -m 0640 -o root -g www-data /run/ns8/blowfish.inc.php /etc/phpmyadmin/config.secret.inc.php
+exec /docker-entrypoint.sh "$@"
