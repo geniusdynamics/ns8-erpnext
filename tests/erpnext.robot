@@ -432,10 +432,11 @@ Check if phpMyAdmin can be enabled for local access
     ${output} =    Execute Command    api-cli run module/${module_id}/get-phpmyadmin --data '{}'
     Should Not Contain    ${output}    ${PMA_RO_PW}
     # The read-only user reads the site databases and cannot write
-    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb -upma_readonly -h127.0.0.1 -N -e 'SHOW DATABASES'
+    # (--no-defaults: /root/.my.cnf of the container holds the root password)
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb --no-defaults -upma_readonly -h127.0.0.1 -N -e 'SHOW DATABASES'
     ...    return_rc=True  return_stdout=False
     Should Be Equal As Integers    ${rc}  0
-    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb -upma_readonly -h127.0.0.1 -N -e 'CREATE DATABASE ns8_pma_test'
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb --no-defaults -upma_readonly -h127.0.0.1 -N -e 'CREATE DATABASE ns8_pma_test'
     ...    return_rc=True  return_stdout=False
     Should Not Be Equal As Integers    ${rc}  0
     # Not reachable through Traefik in local mode
@@ -474,7 +475,7 @@ Check if phpMyAdmin can be disabled
     Should Not Be True    ${pma}[readonly_user]
     Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${PMA_HOST}    404    /
     Local status of should be    phpmyadmin.localhost    404
-    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb -upma_readonly -h127.0.0.1 -N -e 'SELECT 1'
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb --no-defaults -upma_readonly -h127.0.0.1 -N -e 'SELECT 1'
     ...    return_rc=True  return_stdout=False
     Should Not Be Equal As Integers    ${rc}  0
     ${rc} =    Execute Command    runagent -m ${module_id} podman container exists phpmyadmin
