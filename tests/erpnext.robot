@@ -12,6 +12,9 @@ ${TODO}       ns8-backup-check
 # A second site, with its own host name and route
 ${SITE2}      erp2.example.org
 ${SITE2_PW}   Nethesis,1234
+# phpMyAdmin: its own host, and the password of its read-only user
+${PMA_HOST}   pma.example.org
+${PMA_RO_PW}  Ns8-ReadOnly-0123
 
 *** Keywords ***
 ERPNext site has the app
@@ -78,6 +81,52 @@ Sites of the instance
     Should Be Equal As Integers    ${rc}  0
     ${sites} =    Evaluate    {s["name"]: s for s in json.loads($output)["sites"]}    modules=json
     RETURN    ${sites}
+
+Run action
+    [Arguments]    ${action}    ${data}
+    ${output}  ${rc} =    Execute Command    api-cli run module/${module_id}/${action} --data '${data}'
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}  0
+    ${result} =    Evaluate    json.loads($output) if $output.strip() else {}    modules=json
+    RETURN    ${result}
+
+Action is refused
+    [Arguments]    ${action}    ${data}    ${error}
+    ${out}  ${err}  ${rc} =    Execute Command    api-cli run module/${module_id}/${action} --data '${data}'
+    ...    return_stderr=True  return_rc=True
+    Should Not Be Equal As Integers    ${rc}  0
+    Should Contain    ${out}${err}    ${error}
+
+Set the state of
+    [Arguments]    ${site}    ${state}
+    ${result} =    Run action    set-site-state    {"name":"${site}","state":"${state}"}
+    Should Be Equal    ${result}[state]    ${state}
+
+HTTPS status of
+    [Arguments]    ${host}    ${path}=/login
+    ${code} =    Execute Command    curl -k -s -o /dev/null -w '\%{http_code}' --resolve ${host}:443:127.0.0.1 https://${host}${path}
+    RETURN    ${code}
+
+HTTPS status of should be
+    [Arguments]    ${host}    ${expected}    ${path}=/login
+    ${code} =    HTTPS status of    ${host}    ${path}
+    Should Be Equal As Strings    ${code}    ${expected}
+
+Local status of
+    [Arguments]    ${host}    ${path}=/
+    # Through the module port on the node loopback, as an SSH tunnel does
+    ${port} =    Execute Command    runagent -m ${module_id} printenv TCP_PORT
+    ${code} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -H 'Host: ${host}' http://127.0.0.1:${port.strip()}${path}
+    RETURN    ${code}
+
+Local status of should be
+    [Arguments]    ${host}    ${expected}    ${path}=/
+    ${code} =    Local status of    ${host}    ${path}
+    Should Be Equal As Strings    ${code}    ${expected}
+
+phpMyAdmin settings
+    ${result} =    Run action    get-phpmyadmin    {}
+    RETURN    ${result}
 
 *** Test Cases ***
 Check if erpnext is installed correctly
@@ -272,6 +321,166 @@ Check if each host reaches its own site
     Should Be Equal As Integers    ${rc}  0
     ERPNext answers through Traefik
 
+Check if a site can be suspended
+    Set the state of    ${SITE2}    suspended
+    ${sites} =    Sites of the instance
+    Should Be Equal    ${sites}[${SITE2}][state]    suspended
+    Should Be True    ${sites}[${SITE2}][maintenance]
+    Should Not Be True    ${sites}[${SITE2}][online]
+    # The route stays and answers with the suspended page
+    HTTPS status of should be    ${SITE2}    503
+    ${page} =    Execute Command    curl -k -s --resolve ${SITE2}:443:127.0.0.1 https://${SITE2}/app
+    Should Contain    ${page}    suspended
+    ${status} =    Run action    get-site-status    {"name":"${SITE2}"}
+    Should Be Equal    ${status}[state]    suspended
+    Should Be True    ${status}[scheduler_paused]
+    # The other sites do not change
+    ERPNext answers through Traefik
+    # Its flags stay until it is active again
+    Action is refused    set-site-maintenance    {"name":"${SITE2}","enabled":false}    site_not_active
+
+Check if a suspended site can be resumed
+    Set the state of    ${SITE2}    active
+    ${sites} =    Sites of the instance
+    Should Be Equal    ${sites}[${SITE2}][state]    active
+    Should Not Be True    ${sites}[${SITE2}][maintenance]
+    Wait Until Keyword Succeeds    2 minutes    5 seconds    Second site answers on its host
+    ${status} =    Run action    get-site-status    {"name":"${SITE2}"}
+    Should Not Be True    ${status}[scheduler_paused]
+
+Check if a site can be stopped
+    ${before} =    Run action    get-site-status    {"name":"${SITE2}"}
+    Set Suite Variable    ${site2_scheduler}    ${before}[scheduler_enabled]
+    Set the state of    ${SITE2}    stopped
+    ${sites} =    Sites of the instance
+    Should Be Equal    ${sites}[${SITE2}][state]    stopped
+    # No route: Traefik has nothing for the host
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${SITE2}    404
+    # Through the module port, the frontend answers with the stopped page
+    Local status of should be    ${SITE2}    503
+    ${status} =    Run action    get-site-status    {"name":"${SITE2}"}
+    Should Be Equal    ${status}[state]    stopped
+    Should Not Be True    ${status}[scheduler_enabled]
+    ERPNext answers through Traefik
+
+Check if a stopped site can be started
+    Set the state of    ${SITE2}    active
+    Wait Until Keyword Succeeds    2 minutes    5 seconds    Second site answers on its host
+    ${status} =    Run action    get-site-status    {"name":"${SITE2}"}
+    Should Be Equal    ${status}[state]    active
+    Should Be Equal    ${status}[scheduler_enabled]    ${site2_scheduler}
+    Should Not Be True    ${status}[maintenance]
+
+Check if a bad IP allowlist is refused
+    Action is refused    set-site-route    {"name":"${SITE2}","http2https":true,"lets_encrypt":false,"ip_allowlist":["300.1.2.3"]}    ip_allowlist_not_valid
+    Action is refused    set-site-route    {"name":"frontend","http2https":true,"lets_encrypt":false,"ip_allowlist":["10.0.0.0/33"]}    ip_allowlist_not_valid
+    Action is refused    add-site    {"host":"erp9.example.org","admin_password":"${SITE2_PW}","ip_allowlist":["not-an-ip"]}    ip_allowlist_not_valid
+
+Check if the IP allowlist is enforced by Traefik
+    # The test client is the node itself: 127.0.0.1
+    ${result} =    Run action    set-site-route    {"name":"${SITE2}","http2https":true,"lets_encrypt":false,"ip_allowlist":["192.0.2.0/24"]}
+    Should Be Equal    ${result}[ip_allowlist]    ${{["192.0.2.0/24"]}}
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${SITE2}    403
+    ${sites} =    Sites of the instance
+    Should Be Equal    ${sites}[${SITE2}][ip_allowlist]    ${{["192.0.2.0/24"]}}
+    ${result} =    Run action    set-site-route    {"name":"${SITE2}","http2https":true,"lets_encrypt":false,"ip_allowlist":["127.0.0.1"]}
+    Should Be Equal    ${result}[ip_allowlist]    ${{["127.0.0.1/32"]}}
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${SITE2}    200
+    # The default site too
+    Run action    set-site-route    {"name":"frontend","http2https":true,"lets_encrypt":false,"ip_allowlist":["192.0.2.0/24"]}
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${HOST}    403
+    Run action    set-site-route    {"name":"frontend","http2https":true,"lets_encrypt":false,"ip_allowlist":[]}
+    Run action    set-site-route    {"name":"${SITE2}","http2https":true,"lets_encrypt":false,"ip_allowlist":[]}
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${HOST}    200
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${SITE2}    200
+
+Check if the frontend can be rebuilt
+    ${result} =    Run action    rebuild-site    {"target":"frontend"}
+    Should Be Equal    ${result}[target]    frontend
+    ${online} =    Evaluate    {s["name"]: s["online"] for s in $result["sites"]}
+    Should Be True    ${online}[frontend]
+    Should Be True    ${online}[${SITE2}]
+    Wait Until Keyword Succeeds    2 minutes    5 seconds    HTTPS status of should be    ${HOST}    200
+
+Check if the backend can be rebuilt
+    ${result} =    Run action    rebuild-site    {"target":"backend","name":"frontend","migrate":true}
+    Should Be True    ${result}[migrated]
+    ${online} =    Evaluate    {s["name"]: s["online"] for s in $result["sites"]}
+    Should Be True    ${online}[frontend]
+    Wait Until Keyword Succeeds    2 minutes    5 seconds    HTTPS status of should be    ${HOST}    200
+    Site has the test ToDo    ${module_id}
+    Action is refused    rebuild-site    {"target":"backend","rebuild_image":true}    rebuild_image_needs_target_all
+
+Check if phpMyAdmin is off by default
+    ${pma} =    phpMyAdmin settings
+    Should Not Be True    ${pma}[enabled]
+    Should Not Be True    ${pma}[active]
+    Local status of should be    phpmyadmin.localhost    404
+
+Check if phpMyAdmin can be enabled for local access
+    ${result} =    Run action    configure-phpmyadmin    {"enabled":true,"running":true,"access":"local","readonly_user":true,"readonly_password":"${PMA_RO_PW}"}
+    Should Be Equal    ${result}[url]    ${EMPTY}
+    ${pma} =    phpMyAdmin settings
+    Should Be True    ${pma}[active]
+    Should Be True    ${pma}[readonly_user]
+    Wait Until Keyword Succeeds    2 minutes    5 seconds    Local status of should be    phpmyadmin.localhost    200
+    ${page} =    Execute Command    runagent -m ${module_id} sh -c 'curl -s -H "Host: phpmyadmin.localhost" http://127.0.0.1:$TCP_PORT/'
+    Should Contain    ${page}    pma_username
+    # Secrets stay on the node: 0600 blowfish secret, no password in the output
+    ${mode} =    Execute Command    runagent -m ${module_id} stat -c %a phpmyadmin/blowfish.inc.php
+    Should Be Equal As Strings    ${mode.strip()}    600
+    ${output} =    Execute Command    api-cli run module/${module_id}/get-phpmyadmin --data '{}'
+    Should Not Contain    ${output}    ${PMA_RO_PW}
+    # The read-only user reads the site databases and cannot write
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb -upma_readonly -h127.0.0.1 -N -e 'SHOW DATABASES'
+    ...    return_rc=True  return_stdout=False
+    Should Be Equal As Integers    ${rc}  0
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb -upma_readonly -h127.0.0.1 -N -e 'CREATE DATABASE ns8_pma_test'
+    ...    return_rc=True  return_stdout=False
+    Should Not Be Equal As Integers    ${rc}  0
+    # Not reachable through Traefik in local mode
+    ${code} =    HTTPS status of    phpmyadmin.localhost    /
+    Should Not Be Equal As Strings    ${code}    200
+
+Check if a bad phpMyAdmin setting is refused
+    Action is refused    configure-phpmyadmin    {"enabled":true,"access":"host","host":"pma.example.org","ip_allowlist":["nope"]}    ip_allowlist_not_valid
+    Action is refused    configure-phpmyadmin    {"enabled":true,"access":"path","path":"/api"}    path_not_valid
+    Action is refused    configure-phpmyadmin    {"enabled":true,"access":"host","host":"${SITE2}"}    domain_already_used_by_a_site
+    Action is refused    configure-phpmyadmin    {"enabled":false,"running":true}    phpmyadmin_not_enabled
+
+Check if phpMyAdmin is published with an IP allowlist
+    Run action    configure-phpmyadmin    {"enabled":true,"running":true,"access":"host","host":"${PMA_HOST}","http2https":true,"lets_encrypt":false,"ip_allowlist":["192.0.2.0/24"]}
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${PMA_HOST}    403    /
+    Run action    configure-phpmyadmin    {"enabled":true,"running":true,"access":"host","host":"${PMA_HOST}","http2https":true,"lets_encrypt":false,"ip_allowlist":["127.0.0.1"]}
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${PMA_HOST}    200    /
+    ${pma} =    phpMyAdmin settings
+    Should Be Equal    ${pma}[url]    https://${PMA_HOST}/
+
+Check if phpMyAdmin can be stopped and started
+    Run action    configure-phpmyadmin    {"enabled":true,"running":false,"access":"host","host":"${PMA_HOST}","ip_allowlist":["127.0.0.1"]}
+    ${pma} =    phpMyAdmin settings
+    Should Not Be True    ${pma}[active]
+    HTTPS status of should be    ${PMA_HOST}    503    /
+    Run action    configure-phpmyadmin    {"enabled":true,"running":true,"access":"host","host":"${PMA_HOST}","ip_allowlist":["127.0.0.1"]}
+    ${pma} =    phpMyAdmin settings
+    Should Be True    ${pma}[active]
+    Wait Until Keyword Succeeds    2 minutes    5 seconds    HTTPS status of should be    ${PMA_HOST}    200    /
+
+Check if phpMyAdmin can be disabled
+    Run action    configure-phpmyadmin    {"enabled":false,"readonly_user":false}
+    ${pma} =    phpMyAdmin settings
+    Should Not Be True    ${pma}[enabled]
+    Should Not Be True    ${pma}[active]
+    Should Not Be True    ${pma}[readonly_user]
+    Wait Until Keyword Succeeds    1 minute    5 seconds    HTTPS status of should be    ${PMA_HOST}    404    /
+    Local status of should be    phpmyadmin.localhost    404
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec -e MYSQL_PWD=${PMA_RO_PW} mariadb-app mariadb -upma_readonly -h127.0.0.1 -N -e 'SELECT 1'
+    ...    return_rc=True  return_stdout=False
+    Should Not Be Equal As Integers    ${rc}  0
+    ${rc} =    Execute Command    runagent -m ${module_id} podman container exists phpmyadmin
+    ...    return_rc=True  return_stdout=False
+    Should Not Be Equal As Integers    ${rc}  0
+
 Check if module-dump-state dumps every site
     ${rc} =    Execute Command    runagent -m ${module_id} module-dump-state
     ...    return_rc=True  return_stdout=False
@@ -297,6 +506,10 @@ Check if module-cleanup-state removes the dumps
     ${rc} =    Execute Command    runagent -m ${module_id} test -e dumps
     ...    return_rc=True  return_stdout=False
     Should Not Be Equal As Integers    ${rc}  0
+
+Check if a suspended site is saved as suspended
+    Set the state of    ${SITE2}    suspended
+    HTTPS status of should be    ${SITE2}    503
 
 Check if the NethServer backup saves the instance
     # The local WebDAV destination of the node
@@ -351,6 +564,13 @@ Check if the restored site has the data of the backup
 Check if the restored instance is built from the same pins
     ${pins} =    Pins of the image
     Should Be Equal    ${pins}[apps][erpnext]    ${erpnext_commit}
+
+Check if the restored second site is still suspended
+    ${sites} =    Sites of the instance
+    Should Be Equal    ${sites}[${SITE2}][state]    suspended
+    Should Be True    ${sites}[${SITE2}][maintenance]
+    Wait Until Keyword Succeeds    5 minutes    10 seconds    HTTPS status of should be    ${SITE2}    503
+    Set the state of    ${SITE2}    active
 
 Check if the restored second site has its route and data
     ${sites} =    Sites of the instance
