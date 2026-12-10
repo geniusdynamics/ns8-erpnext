@@ -604,3 +604,14 @@ podman cp backend:/home/frappe/frappe-bench/sites/frontend/private/backups/<file
   <strong>Built with ❤️ for the NethServer Community</strong><br>
   <sub>ERPNext • NethServer 8 • Open Source ERP</sub>
 </div>
+
+## Metrics
+
+`imageroot/bin/export-metrics` exports Prometheus metrics through the NS8 node
+exporter (run every 5 minutes, no HTTP port is opened): `erpnext_module_info`,
+`erpnext_module_configured`, `erpnext_containers_running` and
+`erpnext_containers_total`.
+
+Metrics are on by default. Disable them per instance with
+`redis-exec HSET module/<module_id>/metrics enabled 0`, re-enable with
+`enabled 1`; `METRICS_ENABLED=0` in the module environment also disables them.

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+#
+# Prometheus metrics for the NS8 node exporter.
+#
+# The node runs `runagent -m <module_id> export-metrics` every 5 minutes and
+# serves the text format through node_exporter: no HTTP server, no open port.
+# Metrics are on by default and can be turned off per instance:
+#
+#   redis-exec HSET module/<module_id>/metrics enabled 0   # off
+#   redis-exec HSET module/<module_id>/metrics enabled 1   # on
+#
+# METRICS_ENABLED=0 in the module environment also disables them. The script
+# is read-only and never changes module state.
+
+import os
+import re
+import subprocess
+import sys
+
+import agent
+
+MODULE_ID = os.environ.get("MODULE_ID", "")
+APP = re.sub(r"\d+$", "", MODULE_ID) or "module"
+PREFIX = re.sub(r"[^a-zA-Z0-9_]", "_", APP).lower()
+if PREFIX[:1].isdigit():
+    # A Prometheus metric name cannot start with a digit (2fauth -> _2fauth)
+    PREFIX = "_" + PREFIX
+
+
+def emit(name, value, help_text):
+    print(f"# HELP {name} {help_text}")
+    print(f"# TYPE {name} gauge")
+    print(f"{name} {value}")
+
+
+def container_states():
+    def names(*args):
+        out = subprocess.run(["podman", "ps", *args, "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=10, check=False).stdout
+        return [line for line in out.splitlines() if line.strip()]
+    return len(names()), len(names("-a"))
+
+
+def main():
+    if os.environ.get("METRICS_ENABLED") == "0":
+        return
+    rdb = agent.redis_connect()
+    if rdb.hget(f"module/{MODULE_ID}/metrics", "enabled") == "0":
+        return
+    emit(f"{PREFIX}_module_info", 1, "Module is installed")
+    emit(f"{PREFIX}_module_configured", 1 if rdb.hlen(f"module/{MODULE_ID}/environment") else 0,
+         "Module has a configuration")
+    try:
+        running, total = container_states()
+        emit(f"{PREFIX}_containers_running", running, "Containers running in the module")
+        emit(f"{PREFIX}_containers_total", total, "Containers defined in the module")
+    except Exception as exc:  # podman missing or slow: the other metrics still count
+        print(f"export-metrics: {exc}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"export-metrics: {exc}", file=sys.stderr)
